@@ -103,6 +103,7 @@ def test_cli_entry_points_declared() -> None:
         "ack-report",
         "ack-recipe",
         "ack-ui",
+        "ack-daemon",
     }
     for target in scripts.values():
         module, _, func = target.partition(":")

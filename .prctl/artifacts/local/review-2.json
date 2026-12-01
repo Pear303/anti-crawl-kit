@@ -1,0 +1,90 @@
+{
+  "pr": "local",
+  "round": 2,
+  "context": "delta",
+  "conclusion": "pass",
+  "findings": [
+    {
+      "id": "R2-001",
+      "severity": "P1",
+      "category": "goal",
+      "file": "src/anti_crawl_kit/ui.py",
+      "line": 462,
+      "problem": "任务的运行报告按 `recipe_id` 落盘，而 `state.json`、基线、导出按 `task_id` 找目录；任务 id 与配方 id 不同时，G3 基线永远为空，任务详情也看不到最近运行。",
+      "evidence": "`_persist_job` 原先把 `job.recipe_id` 传给 `persist_run`；`_after_task_run` 用 `recent_counts(runs_dir, task.id)` 找 `runs/<task>/`，两个目录可能不同。任务复用同一配方时问题必现。",
+      "disposition": "fixed",
+      "disposition_note": "任务运行改用 `job.task_id or job.recipe_id` 做目录名；手动跑配方（没有 task_id）行为不变。新增 `test_start_task_passes_gates_and_exports` 断言 `runs/demo/state.json` 与报告同目录。"
+    },
+    {
+      "id": "R2-002",
+      "severity": "P1",
+      "category": "compatibility",
+      "file": "src/anti_crawl_kit/ui.py",
+      "line": 1132,
+      "problem": "`job.status` 在落盘后立即变成 `done`，但四道门、告警、导出仍在跑；`ack-daemon --once` 只看状态会提前退出，留下半截 `state.json`。",
+      "evidence": "`_execute` 的 finally 顺序是 persist → `job.status = final_status` → `_after_task_run`，而 `wait_jobs` 只判断 `status in (queued, running)`。",
+      "disposition": "fixed",
+      "disposition_note": "新增 `UiJob.settled`，在后处理结束后置 True；`wait_jobs` 同时看状态与 settled。`test_start_task_passes_gates_and_exports` 断言 settled=True，daemon 冒烟的 `[DONE]` 在告警之后输出。"
+    },
+    {
+      "id": "R2-003",
+      "severity": "P1",
+      "category": "goal",
+      "file": "src/anti_crawl_kit/ui.py",
+      "line": 685,
+      "problem": "只要调用了通知就把 `last_alert_at` 更新为当前时间，即使所有渠道都失败；配错 webhook 的任务会在冷却期内永久静音。",
+      "evidence": "`_after_task_run` 原先无条件 `updated.last_alert_at = _now()`，没有检查 `notify_alert` 的返回值。",
+      "disposition": "fixed",
+      "disposition_note": "改为 `if any(item.ok for item in results)` 才更新；全部失败时下一轮仍会重试。`test_start_task_records_degraded_when_below_min_count` 通过 console 渠道覆盖成功路径。"
+    },
+    {
+      "id": "R2-004",
+      "severity": "P2",
+      "category": "compatibility",
+      "file": "src/anti_crawl_kit/runs.py",
+      "line": 24,
+      "problem": "`state.json` 与运行报告同目录，但不在 `AUTO_SKIP_STEMS` 里；`--baseline auto` 和任务详情会把它当成一次运行（0 条、空状态），污染基线与列表。",
+      "evidence": "`_recent_task_runs` 与 `recent_counts` 都按 `AUTO_SKIP_STEMS` 过滤；漏掉 state 后详情页出现 `state · 0 条 · 空状态` 一行。",
+      "disposition": "fixed",
+      "disposition_note": "`AUTO_SKIP_STEMS` 增加 `state`，注释说明它不是运行结果。`test_task_state_returns_recent_runs` 断言 recent 只有 1 条真实报告。"
+    },
+    {
+      "id": "R2-005",
+      "severity": "P2",
+      "category": "compatibility",
+      "file": "src/anti_crawl_kit/tasks.py",
+      "line": 263,
+      "problem": "`Task.from_dict` 把 id 截断到 60 字符，超长 id 不会触发 `TASK_ID_RE` 的校验；用户输入与落盘文件名静默不一致。",
+      "evidence": "原先 `_clean_text(raw.get(\"id\"), 60)`；61 个字符的 id 被截成 60 后通过正则。",
+      "disposition": "fixed",
+      "disposition_note": "读取上限放宽到 200，让 `validate_task` 明确报「id 只能…且不超过 60 个字符」，而不是静默改写。`test_task_id_rejects_traversal_and_uppercase` 覆盖 61 字符用例。"
+    },
+    {
+      "id": "R2-006",
+      "severity": "P2",
+      "category": "compatibility",
+      "file": "src/anti_crawl_kit/ui_assets.py",
+      "line": 1289,
+      "problem": "任务页把 `YYYYMMDD-HHMMSS` 的报告名按 ISO 时间切，显示成 `201-183350`，用户无法判断是哪次运行。",
+      "evidence": "`fmtTime` 只有一个 `replace('T', ' ').slice(5, 16)` 分支，对 8 位日期 + 短横线格式错位。",
+      "disposition": "fixed",
+      "disposition_note": "`fmtTime` 增加 `^\\d{8}-\\d{6}$` 分支，输出 `12-01 18:34`；UI 冒烟截图与文本已确认。"
+    },
+    {
+      "id": "R2-007",
+      "severity": "P2",
+      "category": "goal",
+      "file": "src/anti_crawl_kit/scheduler.py",
+      "line": 92,
+      "problem": "cron 的「日」和「周」同时指定时按 AND 处理，与标准 cron 的 OR 语义不同；直接照搬标准表达式会得到意料之外的排期。",
+      "evidence": "`next_cron` 的判断是 `day.month in spec.months and day.day in spec.days and weekday in spec.weekdays`，三者为 and。",
+      "disposition": "explained",
+      "disposition_note": "有意选择可预测语义：`0 9 1 * 1` 表示「每月 1 号且是周一」，而不是「1 号或周一」。已在 `parse_cron` docstring 与 P2 技术文档 13.2 写明；如需标准语义可改用两个任务。"
+    }
+  ],
+  "filtered": {
+    "style": 4,
+    "redundancy": 3,
+    "other": 2
+  }
+}

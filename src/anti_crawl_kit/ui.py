@@ -49,6 +49,7 @@ import re
 import socket
 import sys
 import threading
+import time
 import uuid
 import webbrowser
 from contextlib import nullcontext
@@ -56,15 +57,31 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
+from .alerts import (
+    AlertState,
+    decide_alert,
+    load_state,
+    notify_alert,
+    observe,
+    recent_counts,
+    save_state,
+    state_path,
+)
 from .console import redact_mapping
+from .data_out import export_records
 from .recipe import list_recipes, load_recipe, resume_recipe, run_recipe
 from .report import detect_kind, load_json, render_html
 from .report_diff import diff_reports
-from .runs import AUTO_SKIP_STEMS, persist_run
-from .ui_assets import INDEX_HTML, WIZARD_HTML
+from .runs import AUTO_SKIP_STEMS, persist_run, slug
+from .scheduler import Scheduler, next_run_at
+from .task_guard import compute_baseline, extract_records, run_guards
+from .tasks import Task, TaskError, find_task, load_tasks
+from .tasks import save_task as write_task
+from .ui_assets import INDEX_HTML, TASKS_HTML, WIZARD_HTML
 
 _FIRST_RUN = object()
 
@@ -79,6 +96,32 @@ class WizardBusy(RuntimeError):
 
 def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _parse_time(text: str) -> datetime | None:
+    """解析 ``state.json`` 里的时间戳；坏值当成「没有上次运行」。"""
+    try:
+        return datetime.fromisoformat(str(text))
+    except (TypeError, ValueError):
+        return None
+
+
+def _report_count(data: dict[str, Any]) -> int:
+    """从落盘报告里取抽取条数。
+
+    优先看步骤输出的 ``count``（向导生成的配方都有），否则退回 ``items`` 长度。
+    """
+    for step in data.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        output = step.get("output")
+        if isinstance(output, dict) and "count" in output:
+            try:
+                return int(output.get("count") or 0)
+            except (TypeError, ValueError):
+                continue
+    items = data.get("items")
+    return len(items) if isinstance(items, list) else 0
 
 
 def _safe_recipe_id(value: str) -> str:
@@ -166,6 +209,12 @@ class UiJob:
     events: list[dict[str, Any]] = field(default_factory=list)
     result: dict[str, Any] | None = None
     error: str = ""
+    task_id: str = ""
+    late: bool = False
+    guard: dict[str, Any] | None = None
+    exports: list[dict[str, Any]] = field(default_factory=list)
+    # 后处理（四道门 / 告警 / 导出）跑完才置 True；wait_jobs 靠它判断真正结束
+    settled: bool = False
     _subscribers: list[queue.Queue] = field(default_factory=list, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -178,15 +227,19 @@ class UiService:
         recipes_dir: str | Path,
         runs_dir: str | Path,
         *,
+        tasks_dir: str | Path = "",
         headed: bool = False,
         channel: str = "",
         max_jobs: int = 30,
         wizard_timeout: int = 600,
         wizard_profile: str = "",
         allow_private: bool = False,
+        tick_s: float = 30.0,
+        enable_scheduler: bool = False,
     ) -> None:
         self.recipes_dir = Path(recipes_dir).resolve()
         self.runs_dir = Path(runs_dir).resolve()
+        self.tasks_dir = Path(tasks_dir).resolve() if tasks_dir else Path("tasks").resolve()
         self.headed = headed
         self.channel = channel
         self._jobs: dict[str, UiJob] = {}
@@ -212,6 +265,15 @@ class UiService:
             target=self._sweep_picks, daemon=True, name="ack-wizard-sweeper"
         )
         self._sweeper.start()
+        self.scheduler = Scheduler(
+            self.tasks_dir,
+            self.recipes_dir,
+            self._run_scheduled,
+            runs_dir=self.runs_dir,
+            tick_s=tick_s,
+        )
+        if enable_scheduler:
+            self.scheduler.start()
 
     # ── 配方 ──────────────────────────────────────────
     def recipes(self) -> list[dict[str, Any]]:
@@ -381,20 +443,23 @@ class UiService:
             "diff": diff,
         }
 
-    def _persist_job(self, job: UiJob, status: str) -> None:
+    def _persist_job(self, job: UiJob, status: str) -> dict[str, Path] | None:
         """把终态作业写成 runs/<recipe>/<时间戳>.json|html 和 latest 副本。
 
         落盘失败只告警，不能把已经跑完的作业改成失败。
         ``status`` 由调用方传入，这样作业的终态可以在落盘完成后才对
         ``snapshot`` 可见，避免页面看到 done 却找不到报告。
+
+        返回落盘路径，供任务门禁排除「本次报告」再算基线。
         """
         if job.result is None or status not in ("done", "failed"):
-            return
+            return None
         try:
-            persist_run(
+            return persist_run(
                 job.result,
                 self.runs_dir,
-                job.recipe_id or job.recipe_path,
+                # 任务报告与 state.json 必须同目录：基线、任务详情、导出都按 task_id 找
+                job.task_id or job.recipe_id or job.recipe_path,
                 extra={
                     "ui": {
                         "job_id": job.id,
@@ -408,6 +473,229 @@ class UiService:
         except Exception as exc:  # 落盘是附加能力，失败不影响作业结果
             print(
                 f"[WARN] 报告落盘失败: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
+            return None
+
+    # ── 任务（调度 / 四道门 / 数据出口）──────────────
+    def _run_scheduled(self, task: Task, late: bool) -> str:
+        """调度器回调：和「立即运行」走同一条执行路径。"""
+        return self.start_task(task.id, late=late)
+
+    def start_task(self, task_id: str, *, late: bool = False) -> str:
+        task = find_task(task_id, self.tasks_dir)
+        if not task.enabled:
+            raise ValueError(f"任务已停用：{task_id}")
+        return self.start(task.recipe, {}, task_id=task.id, late=late)
+
+    def tasks(self) -> list[dict[str, Any]]:
+        """任务列表：首页状态灯的唯一数据源。"""
+        items, errors = load_tasks(self.tasks_dir, recipes_dir=self.recipes_dir)
+        rows: list[dict[str, Any]] = []
+        now = datetime.now()
+        for task in items:
+            state = load_state(state_path(self.runs_dir, task.id), task_id=task.id)
+            next_at = None
+            if task.enabled:
+                next_at = next_run_at(task.schedule, now, _parse_time(state.last_run_at))
+            rows.append(
+                {
+                    "id": task.id,
+                    "title": task.title or task.id,
+                    "recipe": task.recipe,
+                    "enabled": task.enabled,
+                    "health": state.health if state.last_run_at else "pending",
+                    "never_run": not state.last_run_at,
+                    "last_run_at": state.last_run_at,
+                    "last_count": state.last_count,
+                    "baseline_count": state.baseline_count,
+                    "consecutive_failures": state.consecutive_failures,
+                    "last_alert_at": state.last_alert_at,
+                    "missed": state.missed,
+                    "next_run_at": next_at.isoformat(timespec="seconds") if next_at else "",
+                    "schedule": task.schedule.to_dict(),
+                    "last_exports": list(state.last_exports),
+                }
+            )
+        if errors:
+            # 坏掉的任务文件也要让人看见，而不是静默消失
+            for message in errors:
+                rows.append(
+                    {
+                        "id": "",
+                        "title": message,
+                        "health": "broken",
+                        "enabled": False,
+                        "error": message,
+                    }
+                )
+        return rows
+
+    def task_state(self, task_id: str) -> dict[str, Any]:
+        """任务详情：四道门逐条 + 最近几次运行。"""
+        task = find_task(task_id, self.tasks_dir)
+        state = load_state(state_path(self.runs_dir, task.id), task_id=task.id)
+        return {
+            "task": task.to_dict(),
+            "state": state.to_dict(),
+            "recent": self._recent_task_runs(task.id),
+            "scheduler": self.scheduler.status(),
+        }
+
+    def _recent_task_runs(self, task_id: str, limit: int = 6) -> list[dict[str, Any]]:
+        folder = self.runs_dir / slug(task_id)
+        if not folder.is_dir():
+            return []
+        files = [
+            path
+            for path in folder.glob("*.json")
+            if path.is_file() and path.stem.lower() not in AUTO_SKIP_STEMS
+        ]
+        files.sort(key=lambda path: (path.stat().st_mtime, path.stem), reverse=True)
+        rows: list[dict[str, Any]] = []
+        for path in files[:limit]:
+            try:
+                data = load_json(path)
+            except (OSError, ValueError):
+                continue
+            rel = path.relative_to(self.runs_dir).as_posix()
+            rows.append(
+                {
+                    "at": path.stem,
+                    "count": _report_count(data),
+                    "status": str(data.get("status") or ""),
+                    "url": "/runs/" + quote(rel[:-5] + ".html", safe="/"),
+                }
+            )
+        return rows
+
+    def save_task(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """创建或更新任务。id 不允许路径穿越，recipe 必须存在。"""
+        from .tasks import validate_task
+
+        raw = dict(payload)
+        if not str(raw.get("id") or "").strip():
+            raise TaskError("任务缺少 id")
+        task = Task.from_dict(raw)
+        existing = self.tasks_dir / f"{task.id}.yaml"
+        if "enabled" not in raw and existing.is_file():
+            # 改阈值时不该顺手把停用的任务重新启用
+            task = task.with_enabled(find_task(task.id, self.tasks_dir).enabled)
+        issues = validate_task(task, self.recipes_dir)
+        if issues:
+            raise TaskError("；".join(issues))
+        write_task(task, self.tasks_dir)
+        return task.to_dict()
+
+    def enable_task(self, task_id: str, enabled: bool) -> dict[str, Any]:
+        task = find_task(task_id, self.tasks_dir)
+        updated = task.with_enabled(enabled)
+        write_task(updated, self.tasks_dir)
+        return {"id": updated.id, "enabled": updated.enabled}
+
+    def scheduler_status(self) -> dict[str, Any]:
+        return self.scheduler.status()
+
+    def start_scheduler(self) -> None:
+        self.scheduler.start()
+
+    def stop_scheduler(self) -> None:
+        self.scheduler.stop()
+
+    def wait_jobs(self, timeout: float = 0.0) -> bool:
+        """等手上所有作业跑完；``timeout`` 秒内没等到返回 ``False``。
+
+        ``ack-daemon --once`` 和测试用它确认调度触发的作业真的执行完，
+        而不是「启动了」就当成功。
+        """
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            with self._lock:
+                busy = any(
+                    job.status in ("queued", "running") or not job.settled
+                    for job in self._jobs.values()
+                )
+            if not busy:
+                return True
+            if timeout > 0 and time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
+
+    def _after_task_run(
+        self,
+        job: UiJob,
+        run: Any,
+        elapsed_s: float,
+        *,
+        exclude: dict[str, Path] | None = None,
+    ) -> None:
+        """作业结束后的运营层：四道门 → 告警 → 数据出口 → 状态落盘。
+
+        这一段失败不能把已经跑完的作业改成失败，所以整体包在 try 里。
+        """
+        try:
+            task = find_task(job.task_id, self.tasks_dir)
+        except (TaskError, FileNotFoundError) as exc:
+            print(
+                f"[WARN] 任务已不存在，跳过后处理: {job.task_id}（{exc}）",
+                file=sys.stderr,
+            )
+            return
+        try:
+            path = state_path(self.runs_dir, task.id)
+            state = load_state(path, task_id=task.id)
+            counts = recent_counts(
+                self.runs_dir,
+                task.id,
+                task.guard.baseline_window,
+                exclude=(exclude or {}).get("json"),
+            )
+            baseline = compute_baseline(counts, task.guard.baseline_window)
+            current = run
+            if current is None:
+                current = SimpleNamespace(
+                    status="failed",
+                    error=job.error,
+                    steps=[],
+                    context={},
+                    handoff=None,
+                )
+            records = extract_records(current)
+            report = run_guards(
+                task,
+                current,
+                baseline=baseline,
+                baseline_len=state.baseline_len or None,
+                elapsed_s=elapsed_s,
+                records=records,
+            )
+            previous = AlertState.from_dict(state.to_dict())
+            updated = observe(
+                state, report, late=job.late, average_len=report.average_len
+            )
+            decision = decide_alert(
+                previous, updated, cooldown_hours=task.alerts.cooldown_hours
+            )
+            detail = "runs/" + slug(task.id) + "/latest.html"
+            if decision.send:
+                results = notify_alert(
+                    task, updated, kind=decision.kind, detail_path=detail
+                )
+                if any(item.ok for item in results):
+                    updated.last_alert_at = _now()
+            exports = export_records(
+                records,
+                task_id=task.id,
+                config=task.outputs,
+                base_dir=self.runs_dir / slug(task.id),
+            )
+            updated.last_exports = [item.to_dict() for item in exports]
+            save_state(updated, path)
+            job.guard = report.to_dict()
+            job.exports = updated.last_exports
+        except Exception as exc:  # 后处理失败只告警，不影响作业终态
+            print(
+                f"[WARN] 任务后处理失败: {type(exc).__name__}: {exc}",
                 file=sys.stderr,
             )
 
@@ -739,6 +1027,9 @@ class UiService:
         ref: str,
         inputs: dict[str, Any] | None = None,
         with_browser: bool = False,
+        *,
+        task_id: str = "",
+        late: bool = False,
     ) -> str:
         path = self._resolve_recipe(ref)
         recipe = load_recipe(path)
@@ -749,6 +1040,8 @@ class UiService:
             recipe_id=recipe.id,
             inputs=dict(inputs or {}),
             with_browser=bool(with_browser),
+            task_id=task_id,
+            late=bool(late),
         )
         with self._lock:
             self._jobs[job.id] = job
@@ -766,6 +1059,8 @@ class UiService:
     def _execute(self, job: UiJob, resume_value: Any = _FIRST_RUN) -> None:
         job.status = "running"
         job.started_at = _now()
+        started = time.monotonic()
+        run_obj: Any = None
         done_sent = {"value": False}
 
         def on_event(event: dict[str, Any]) -> None:
@@ -809,6 +1104,7 @@ class UiService:
                         http_client=http_client,
                         on_event=on_event,
                     )
+            run_obj = run
             job.result = redact_mapping(run.to_dict())
             final_status = run.status
             job.error = run.error
@@ -820,8 +1116,20 @@ class UiService:
         finally:
             job.finished_at = _now()
             # 先落盘再公开终态：前端看到 done 时 latest.* 一定已经写好
-            self._persist_job(job, final_status)
+            paths = self._persist_job(job, final_status)
             job.status = final_status
+            # 任务门禁与告警放在终态之后：通知可能要走 webhook/桌面，不能拖住状态查询
+            try:
+                if job.task_id:
+                    self._after_task_run(
+                        job,
+                        run_obj,
+                        time.monotonic() - started,
+                        exclude=paths,
+                    )
+            finally:
+                # 后处理结束才算「真正跑完」，wait_jobs / ack-daemon 依赖这个标记
+                job.settled = True
 
     def _client(self) -> Any:
         if self._http_client is None:
@@ -888,7 +1196,23 @@ class UiService:
             "error": job.error,
             "has_result": job.result is not None,
             "event_count": len(job.events),
+            "task_id": job.task_id,
+            "late": job.late,
+            "settled": job.settled,
+            "guard": job.guard,
+            "exports": list(job.exports),
         }
+
+    def recent_jobs(self, limit: int = 20, *, task_id: str = "") -> list[dict[str, Any]]:
+        """最近的作业快照（新→旧）。给 ``ack-daemon --once`` 与测试用。"""
+        with self._lock:
+            jobs = [
+                job
+                for job in self._jobs.values()
+                if not task_id or job.task_id == task_id
+            ]
+        jobs.sort(key=lambda job: job.created_at, reverse=True)
+        return [self.snapshot(job.id) for job in jobs[: max(1, limit)]]
 
     def report_html(self, job_id: str) -> str:
         job = self.require(job_id)
@@ -909,6 +1233,7 @@ class UiService:
 
     def close(self) -> None:
         self._closed.set()
+        self.scheduler.stop()
         with self._lock:
             picks = list(self._picks.values())
             self._picks.clear()
@@ -968,6 +1293,8 @@ def make_handler(service: UiService):
                     self._text(INDEX_HTML)
                 elif path == "/wizard":
                     self._text(WIZARD_HTML)
+                elif path == "/tasks":
+                    self._text(TASKS_HTML)
                 elif path.startswith("/api/wizard/"):
                     self._handle_wizard_get(path)
                 elif path == "/api/recipes":
@@ -978,6 +1305,12 @@ def make_handler(service: UiService):
                     self._json(service.runs())
                 elif path == "/api/runs/history":
                     self._json(service.history((query.get("dir") or [""])[0]))
+                elif path == "/api/tasks":
+                    self._json(service.tasks())
+                elif path.startswith("/api/tasks/"):
+                    self._handle_task_get(path)
+                elif path == "/api/scheduler":
+                    self._json(service.scheduler_status())
                 elif path.startswith("/api/jobs/"):
                     self._handle_job(path)
                 elif path.startswith("/runs/"):
@@ -1001,6 +1334,29 @@ def make_handler(service: UiService):
                 return
             if parts[3] == "state":
                 self._json(service.wizard_state(parts[2]))
+            else:
+                self._error(404, "not found")
+
+        def _handle_task_get(self, path: str) -> None:
+            """任务的 GET：目前只有 ``/api/tasks/<id>/state`` 一种。"""
+            parts = [item for item in path.strip("/").split("/") if item]
+            if len(parts) == 4 and parts[3] == "state":
+                self._json(service.task_state(parts[2]))
+            else:
+                self._error(404, "not found")
+
+        def _handle_task_post(self, path: str, data: dict[str, Any]) -> None:
+            """任务的动作路由：``/api/tasks/<id>/run`` 与 ``/enable``。"""
+            parts = [item for item in path.strip("/").split("/") if item]
+            if len(parts) < 4:
+                self._error(404, "not found")
+                return
+            task_id, action = parts[2], parts[3]
+            if action == "run":
+                job_id = service.start_task(task_id, late=bool(data.get("late")))
+                self._json({"job_id": job_id})
+            elif action == "enable":
+                self._json(service.enable_task(task_id, bool(data.get("enabled", True))))
             else:
                 self._error(404, "not found")
 
@@ -1143,6 +1499,10 @@ def make_handler(service: UiService):
                         bool(data.get("with_browser")),
                     )
                     self._json({"job_id": job_id})
+                elif path == "/api/tasks":
+                    self._json(service.save_task(data), 201)
+                elif path.startswith("/api/tasks/"):
+                    self._handle_task_post(path, data)
                 elif path == "/api/wizard/probe":
                     self._json(
                         service.wizard_probe(
@@ -1223,6 +1583,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--runs", default="runs", help="报告目录（默认 runs）")
     parser.add_argument(
+        "--tasks",
+        default="tasks",
+        help="任务目录（默认 tasks；不存在时调度器空跑）",
+    )
+    parser.add_argument(
+        "--tick",
+        type=float,
+        default=30.0,
+        help="调度器扫描间隔秒数（默认 30）",
+    )
+    parser.add_argument(
+        "--no-scheduler",
+        action="store_true",
+        help="不启动内嵌调度器（只看界面、手动运行任务）",
+    )
+    parser.add_argument(
         "--wizard-timeout",
         type=int,
         default=600,
@@ -1256,12 +1632,25 @@ def main(argv: list[str] | None = None) -> int:
     service = UiService(
         recipes_dir,
         args.runs,
+        tasks_dir=args.tasks,
         headed=args.headed,
         channel=args.channel,
         wizard_timeout=args.wizard_timeout,
         wizard_profile=args.wizard_profile,
         allow_private=args.allow_private,
+        tick_s=args.tick,
+        enable_scheduler=not args.no_scheduler,
     )
+    if args.no_scheduler:
+        print("[INFO] 调度器未启用（--no-scheduler），任务只在手动触发时运行", flush=True)
+    else:
+        status = service.scheduler_status()
+        pending = len(status.get("next") or [])
+        print(
+            f"[INFO] 调度器已启用（每 {args.tick:g}s 扫描），"
+            f"接下来 {pending} 个任务排期已就绪；关掉本窗口即停止调度",
+            flush=True,
+        )
     if args.open:
         threading.Timer(
             0.8, lambda: webbrowser.open(f"http://{args.host}:{args.port}")

@@ -1,7 +1,7 @@
 {
   "pr": "local",
   "release_type": "library",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "rollout": [
     {
       "stage": "local-wheel-smoke",
@@ -21,16 +21,18 @@
   ],
   "rollback": {
     "steps": [
-      "删除远端 tag：git push --delete origin v0.16.0",
-      "git revert <本次合并提交>",
-      "重新发布 0.15.1 的 wheel 与 sdist，或把依赖固定到 anti-crawl-kit==0.15.1"
+      "删除远端 tag：git push --delete origin v0.17.0",
+      "git revert <P2 合并提交>",
+      "pip install anti-crawl-kit==0.16.0，或把依赖固定到 0.16.0"
     ],
-    "verification": "回退后 python -m pytest -q 应回到 671 passed / 2 skipped，GET /wizard 返回 404（该路由随本版本引入），mypy 回到 66 source files 0 errors"
+    "verification": "回退后 python -m pytest -q 应回到 745 passed / 2 skipped；GET /tasks 返回 404；ack-daemon 不存在；mypy 回到 68 source files 0 errors",
+    "data_reversible": true
   },
   "monitoring": [
-    "GitHub Actions 的 lint / typecheck / offline / with-deps / coverage / windows 六个 job 全绿",
-    "ack-ui 启动后 GET /wizard 返回 200，POST /api/wizard/probe 对非法 URL 返回 400、对 127.0.0.1 返回 403、带 --allow-private 时才放行",
-    "冒烟：python -c \"import anti_crawl_kit; print(anti_crawl_kit.__version__)\" 与 ack-ui --help 是否包含 --wizard-timeout 与 --allow-private",
-    "issue tracker 里 0.16.0 的向导反馈（尤其是点选无响应、保存被拒的原因是否清楚）"
+    "GitHub Actions 的 lint / typecheck / offline / with-deps / coverage 全部 job 全绿",
+    "ack-ui 启动后 GET /tasks 返回 200、GET /api/tasks 返回 JSON 数组、GET /api/scheduler 的 running 与 --no-scheduler 一致",
+    "ack-daemon --once 在两个临时任务上分别返回 0（healthy）与 1（degraded），日志里有 [DONE] 与告警文案",
+    "ack-daemon --help 是否包含 --tasks / --tick / --once / --timeout；ack --help 是否列出 daemon",
+    "issue tracker 里 0.17.0 的任务反馈：状态灯是否误报、告警是否重复、导出文件能否被 Excel/SQLite 直接打开"
   ]
 }

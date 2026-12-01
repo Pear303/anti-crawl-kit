@@ -61,6 +61,48 @@
       "evidence": "旧 `do_POST` 全程无 Origin/Content-Type 判断，body 直接 `json.loads`。",
       "fix": "写接口有 body 时强制 `application/json`（415），存在 `Origin` 时必须与 `Host` 同源（403）；无 body 的 verify/close 不要求 Content-Type，避免破坏既有调用。补 `test_post_requires_json_content_type`、`test_post_rejects_cross_site_origin`。",
       "status": "fixed"
+    },
+    {
+      "id": "S-007",
+      "severity": "medium",
+      "category": "path",
+      "location": "src/anti_crawl_kit/data_out.py:53",
+      "problem": "数据出口的 `outputs.dir` / `outputs.sqlite` 来自任务 YAML，直接拼进路径；写成 `../..` 就能把文件写出 runs 目录。",
+      "evidence": "`export_records` 原先用 `base_dir / config.dir`，没有解析后的越界检查；SQLite 路径同理。",
+      "fix": "新增 `_resolve_inside(base, relative)`：`resolve()` 后必须 `relative_to(base)`，否则抛 `PermissionError`，由 `export_records` 记一条 `ok=false`。`test_export_records_blocks_path_escape` 覆盖。",
+      "status": "fixed"
+    },
+    {
+      "id": "S-008",
+      "severity": "medium",
+      "category": "injection",
+      "location": "src/anti_crawl_kit/data_out.py:112",
+      "problem": "SQLite 的表名与列名来自任务 id 和记录字段名，直接拼进 DDL；字段名里带引号或分号可以改写语句。",
+      "evidence": "`export_sqlite` 用 f-string 拼 `CREATE TABLE` / `ALTER TABLE`，列名只来自 `export_columns` 的原始 key。",
+      "fix": "表名 `records_` + `[^0-9A-Za-z_]` 清洗并截断 40；列名加 `c_` 前缀、清洗、截断 64、撞名加序号；值一律走参数化 `executemany`。`test_export_sqlite_sanitizes_task_id_and_collisions` 覆盖。",
+      "status": "fixed"
+    },
+    {
+      "id": "S-009",
+      "severity": "low",
+      "category": "ssrf",
+      "location": "src/anti_crawl_kit/data_out.py:170",
+      "problem": "Webhook 出口只校验 scheme，没有拒绝内网地址；任务 YAML 被他人篡改时可以把抓到的数据 POST 到内网。",
+      "evidence": "`OutputConfig.validate` 只检查 http/https；`export_webhook` 直接 `urlopen`。",
+      "fix": "维持只校验 scheme，不做 DNS 黑名单。理由：出口地址来自本机 `tasks/*.yaml`，与 `--allow-private` 的向导场景不同——向导是「让浏览器访问远端给的 URL」，出口是「用户自己配的目标」。企业内网 webhook 是正常用法，一刀切拒绝会误伤。",
+      "status": "accepted",
+      "disposition_note": "配置来源是本机任务文件（等同代码），不引入不可信输入；如需更强隔离，应在部署层限制出站网络，而不是在库内做 DNS 解析。README 与 docs/29 的 3.7 已写明。"
+    },
+    {
+      "id": "S-010",
+      "severity": "low",
+      "category": "authz",
+      "location": "src/anti_crawl_kit/ui.py:1502",
+      "problem": "`/api/tasks*` 没有任何鉴权，能启停任务、触发运行，也能读到任务标题与报告路径。",
+      "evidence": "控制台整体没有账号体系，这是 P1 就有的设计；新增的任务接口沿用同一套边界。",
+      "fix": "写接口复用 P1 的 CSRF 防线（有 body 必须 `application/json`，Origin 必须同源），读接口只返回任务元信息与本地报告相对路径；默认只监听 127.0.0.1，非回环监听启动时警告。",
+      "status": "accepted",
+      "disposition_note": "本机单用户工具，不做账号体系；远程使用要求用户自己加反向代理与认证（README 已写明）。任务接口不返回 cookie、token 或配方内容。"
     }
   ]
 }

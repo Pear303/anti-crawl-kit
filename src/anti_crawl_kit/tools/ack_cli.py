@@ -32,6 +32,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "recipe": ("anti_crawl_kit.tools.recipe_cli", "main"),
     "mcp": ("anti_crawl_kit.mcp_server", "main"),
     "ui": ("anti_crawl_kit.ui", "main"),
+    "daemon": ("anti_crawl_kit.tools.daemon_cli", "main"),
 }
 
 _HELP = """\
@@ -44,10 +45,11 @@ _HELP = """\
   ack recipe <file>          跑配方并落盘
   ack report --dir runs      报告转 HTML + 索引
   ack ui                     本地控制台（http://127.0.0.1:8766）
+  ack daemon                 无界面常驻调度（到点跑任务、四道门、告警）
 
 全部命令：
   doctor  init  probe  hunt  dom  detect  bench  audit
-  health  smoke  assess  report  recipe  mcp  ui
+  health  smoke  assess  report  recipe  mcp  ui  daemon
 
 等价写法：ack recipe == ack-recipe，参数完全一致。
 """

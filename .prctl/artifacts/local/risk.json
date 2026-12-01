@@ -3,6 +3,34 @@
   "approvals": 1,
   "matched": [
     {
+      "file": ".prctl/artifacts/local/evidence.json",
+      "level": "low",
+      "patterns": [
+        ".prctl/artifacts/**"
+      ]
+    },
+    {
+      "file": ".prctl/artifacts/local/release.json",
+      "level": "low",
+      "patterns": [
+        ".prctl/artifacts/**"
+      ]
+    },
+    {
+      "file": ".prctl/artifacts/local/review-2.json",
+      "level": "low",
+      "patterns": [
+        ".prctl/artifacts/**"
+      ]
+    },
+    {
+      "file": ".prctl/artifacts/local/security.json",
+      "level": "low",
+      "patterns": [
+        ".prctl/artifacts/**"
+      ]
+    },
+    {
       "file": "CHANGELOG.md",
       "level": "low",
       "patterns": [
@@ -17,10 +45,12 @@
       ]
     },
     {
-      "file": "README_EN.md",
+      "file": "docs/29-可视化报告与本地控制台.md",
       "level": "low",
       "patterns": [
-        "*.md"
+        "docs/**",
+        "*.md",
+        "**/*.md"
       ]
     },
     {
@@ -33,9 +63,117 @@
       ]
     },
     {
-      "file": "src/anti_crawl_kit/__init__.py",
+      "file": "docs/product/03-p2-ops-tech-design.md",
+      "level": "low",
+      "patterns": [
+        "docs/**",
+        "*.md",
+        "**/*.md"
+      ]
+    },
+    {
+      "file": "pyproject.toml",
       "level": "medium",
       "patterns": []
+    },
+    {
+      "file": "src/anti_crawl_kit/alerts.py",
+      "level": "medium",
+      "patterns": []
+    },
+    {
+      "file": "src/anti_crawl_kit/data_out.py",
+      "level": "medium",
+      "patterns": []
+    },
+    {
+      "file": "src/anti_crawl_kit/runs.py",
+      "level": "medium",
+      "patterns": []
+    },
+    {
+      "file": "src/anti_crawl_kit/scheduler.py",
+      "level": "medium",
+      "patterns": []
+    },
+    {
+      "file": "src/anti_crawl_kit/task_guard.py",
+      "level": "medium",
+      "patterns": []
+    },
+    {
+      "file": "src/anti_crawl_kit/tasks.py",
+      "level": "medium",
+      "patterns": []
+    },
+    {
+      "file": "src/anti_crawl_kit/tools/ack_cli.py",
+      "level": "medium",
+      "patterns": []
+    },
+    {
+      "file": "src/anti_crawl_kit/tools/daemon_cli.py",
+      "level": "medium",
+      "patterns": []
+    },
+    {
+      "file": "src/anti_crawl_kit/ui.py",
+      "level": "medium",
+      "patterns": []
+    },
+    {
+      "file": "src/anti_crawl_kit/ui_assets.py",
+      "level": "medium",
+      "patterns": []
+    },
+    {
+      "file": "tests/test_alerts.py",
+      "level": "low",
+      "patterns": [
+        "tests/**"
+      ]
+    },
+    {
+      "file": "tests/test_data_out.py",
+      "level": "low",
+      "patterns": [
+        "tests/**"
+      ]
+    },
+    {
+      "file": "tests/test_packaging.py",
+      "level": "low",
+      "patterns": [
+        "tests/**"
+      ]
+    },
+    {
+      "file": "tests/test_scheduler.py",
+      "level": "low",
+      "patterns": [
+        "tests/**"
+      ]
+    },
+    {
+      "file": "tests/test_task_guard.py",
+      "level": "low",
+      "patterns": [
+        "tests/**"
+      ]
+    },
+    {
+      "file": "tests/test_tasks.py",
+      "level": "low",
+      "patterns": [
+        "tests/**"
+      ]
+    },
+    {
+      "file": "tests/test_ui_tasks.py",
+      "level": "low",
+      "patterns": [
+        "tests/**"
+      ]
     }
   ]
 }

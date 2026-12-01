@@ -3,6 +3,40 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+
+- **任务与调度（P2）**：`tasks/*.yaml` 把配方升级成「节奏 + 守卫 + 告警 + 数据出口」。
+  一个任务 = `recipe` + `schedule` + `guard` + `alerts` + `outputs`，配方仍只负责怎么抓。
+- **四道门**（`task_guard.py`）：G1 执行（异常 / 超时 / 验证墙）、G2 空结果（条数 / 空壳页 /
+  整条为空）、G3 基线（最近 N 次中位数）、G4 质量（字段缺失 / 值重复 / 长度突变）。
+  前置门硬失败时后续门标 `skip`，不会把「没判定」伪装成「通过」。
+- **告警状态机**（`alerts.py`）：只在状态跃迁时发通知（首次 / 升级 / 恢复），同状态在
+  `cooldown_hours` 内不重复；连续 3 次 `degraded` 升级为 `broken`。状态独立存
+  `runs/<task_id>/state.json`，原子写。
+- **调度器**（`scheduler.py`）：`interval` / `daily` / `weekly` / `cron`；错过超过 24 小时记
+  `missed` 而不无限补跑，单次启动最多补 3 个。cron 的日与周同时指定时按 AND 处理。
+- **数据出口**（`data_out.py`）：CSV（UTF-8 BOM，Excel 直接开）、JSONL、SQLite（按任务建表、
+  同批次重复导入幂等、新字段自动补列）、Webhook。另带字段级 `diff_records`（新增 / 删除 /
+  字段变化），给「数据可比」打底。
+- `ack-ui` 新增 `/tasks` 任务页：状态灯、上次条数、基线、下次运行、四道门详情、最近报告与
+  导出结果；新增 `GET/POST /api/tasks`、`GET /api/tasks/<id>/state`、
+  `POST .../run`、`POST .../enable`、`GET /api/scheduler`。
+- `ack-daemon`：无界面常驻调度，复用同一个 `UiService`；`--once` 扫一遍、等作业跑完并按结果
+  返回退出码，适合调试与 CI。`ack daemon` 是等价子命令。
+- `ack-ui` 的 `--tasks` / `--tick` / `--no-scheduler`：内嵌调度器默认开启，关窗口即停。
+
+### 变更
+
+- 任务的运行报告改落 `runs/<task_id>/`，与 `state.json`、导出文件同目录；手动跑的配方仍按
+  `recipe_id`。否则基线、任务详情、导出三处会各看各的目录。
+- `AUTO_SKIP_STEMS` 增加 `state`：告警状态不是一次运行，不能被 `--baseline auto` 当成历史报告。
+
+### 修复
+
+- `_send` 静默处理客户端断连（关标签页、取消轮询），不再刷一屏 `WinError 10053` 堆栈。
+
 ## [0.16.0] - 2026-12-01
 
 ### 新增

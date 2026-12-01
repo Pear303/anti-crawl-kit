@@ -163,6 +163,12 @@ HTTP 侧走 curl_cffi，403/429 先分类再决定要不要开浏览器。签名
 选择器全部来自真实 DOM，不需要手写；MCP 侧对应 `dom_probe` +
 `draft_assessment` + `assess_project`，不碰命令行也能走完一次初步勘察。
 
+配方跑通之后，`tasks` + `scheduler` + `task_guard` + `alerts` 负责让它长期自己跑：
+到点执行、跑完过四道门（执行 / 空结果 / 基线 / 质量）、该告警时按状态机发一次、
+把记录导出成 CSV / JSONL / SQLite / Webhook。`ack-ui` 内嵌调度器和任务页
+（`/tasks`），`ack-daemon` 是无界面的常驻版。两块都只追加依赖已有模块，
+没有引入新的第三方包。
+
 ## 命令行
 
 ```bash
@@ -232,6 +238,12 @@ ack-recipe recipes/daily.yaml --inputs url=https://example.com --baseline auto
 ack-ui
 ack-ui --headed --channel msedge
 ack-ui --runs my-runs                      # 报告落盘目录（默认 runs）
+ack-ui --tasks tasks --no-scheduler        # 只看任务、不自动跑
+ack-ui --tasks tasks --tick 10             # 调度扫描间隔（默认 30s）
+
+# 无界面常驻调度：到点跑任务、过四道门、按需告警
+ack-daemon --tasks tasks --recipes examples/recipes --runs runs
+ack-daemon --once --timeout 120            # 扫一遍、等作业跑完、按结果退出
 ```
 
 `ack-smoke`、`ack-assess`、`ack-mcp` 都支持 `--channel msedge` 走 Edge。
@@ -247,6 +259,12 @@ GET  /api/jobs/<id>/events             SSE 事件流
 GET  /api/jobs/<id>/report             本次运行的 HTML 报告
 GET  /api/runs                         历史报告（每个配方一份）
 GET  /api/runs/history?dir=<目录>      历史列表 + 最近两次对比
+GET  /api/tasks                        任务列表（状态灯数据源）
+POST /api/tasks                        创建或更新任务（JSON）
+GET  /api/tasks/<id>/state             四道门 + 最近运行
+POST /api/tasks/<id>/run               立即运行
+POST /api/tasks/<id>/enable            {"enabled": false}
+GET  /api/scheduler                    调度器状态与接下来 5 个排期
 ```
 
 完整契约和页面约束见 [docs/29](docs/29-可视化报告与本地控制台.md)。
@@ -300,6 +318,80 @@ POST /api/wizard/<sid>/close            关闭浏览器会话
 > 写接口只接受 `application/json`，并拒绝跨站 `Origin`。
 
 为什么早期版本说「刻意不做点选」，后来为什么又做了：[docs/product/01-positioning.md](docs/product/01-positioning.md)。
+
+### 任务与调度（配好之后）
+
+配方解决「怎么抓」，任务解决「什么时候抓、抓完算不算好」。任务文件放在 `tasks/`：
+
+```yaml
+# tasks/example_list.yaml
+id: example_list
+title: 示例站商品列表
+recipe: example_list.yaml        # 相对 recipes 目录
+enabled: true
+
+schedule:
+  type: daily                    # interval / daily / weekly / cron
+  at: "09:00"
+  tz: Asia/Shanghai
+
+guard:
+  min_count: 10                  # G2：少于这个数判空结果
+  baseline_window: 5             # G3：最近 N 次的中位数
+  drop_threshold: 0.3            # G3：跌超过 30% 报黄灯
+  quality: true                  # G4：字段缺失 / 重复 / 长度突变
+  max_duration_s: 300            # G1：跑太久也算失败
+
+alerts:
+  channels: [console]            # console / desktop / webhook / sound
+  webhook: ""
+  cooldown_hours: 24             # 同一状态 24 小时内不重复轰炸
+
+outputs:
+  formats: [csv]                 # csv / jsonl / sqlite / webhook
+  dir: exports
+  sqlite: exports/data.db
+  key: id                        # 字段级 diff 的主键
+```
+
+两种跑法，**只开一个**：
+
+```bash
+# 边看边手动点，顺带调度（关窗口即停）
+ack-ui --tasks tasks
+
+# 长期挂机，无界面（systemd / 计划任务）
+ack-daemon --tasks tasks --recipes examples/recipes --runs runs
+ack-daemon --once --timeout 120        # 扫一遍、等作业跑完、按结果退出
+```
+
+`ack-ui` 默认就带调度器，`--no-scheduler` 关掉；`ack-daemon` 是同一个调度器的无界面壳。
+两个同时开，同一个任务会被跑两次。
+
+任务页在 `http://127.0.0.1:8766/tasks`：状态灯、上次条数、基线、下次运行；点行看四道门、
+最近报告与导出结果。状态存在 `runs/<task_id>/state.json`，报告与导出也在同一目录。
+
+**四道门**（`task_guard.py`）：
+
+| 门 | 判什么 | 失败后果 |
+|---|---|---|
+| G1 执行 | 流程跑完、没超时、没撞验证墙 | 红，后面三门跳过 |
+| G2 空结果 | 条数够不够、页面是不是空壳 | 红 |
+| G3 基线 | 和最近 N 次中位数比 | 跌 80% 红，跌 30% 黄 |
+| G4 质量 | 字段缺失、值重复、长度突变 | 只出黄灯 |
+
+告警是状态机，不是「每次都发」：健康→异常发一次，异常→更严重发一次，恢复正常发一次，
+同一状态在 `cooldown_hours` 内不重复。通知正文一定带「上次正常是什么时候、多少条」。
+
+数据出口全部零新增依赖：
+
+- `csv`：UTF-8 BOM，Excel 双击不乱码；
+- `jsonl`：一行一条，喂下游脚本；
+- `sqlite`：按任务建表，同批次重复导入幂等，新字段自动补列；
+- `webhook`：POST JSON，失败只记一条导出失败，不影响任务本身。
+
+字段级 diff 用 `data_out.diff_records(before, after, key="id")`，输出新增/删除/字段变化的
+计数与样本，给 P3 的「数据可比」打底。
 
 ## 采集路径的优先级
 

@@ -50,6 +50,7 @@ ack-assess = "anti_crawl_kit.tools.assess_cli:main"
 ack-report = "anti_crawl_kit.tools.report_cli:main"
 ack-recipe = "anti_crawl_kit.tools.recipe_cli:main"
 ack-ui = "anti_crawl_kit.ui:main"
+ack-daemon = "anti_crawl_kit.tools.daemon_cli:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "anti_crawl_kit.__version__" }

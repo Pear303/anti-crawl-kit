@@ -1,7 +1,12 @@
 """``ack-ui`` 的前端页面（内嵌字符串，不引入构建步骤）。
 
-页面只做四件事：列配方、填参数、运行、看日志和报告。没有拖拽编辑器，
-也没有选择器点选——那些属于另一个产品。
+三个页面，共用同一套配色与排版：
+
+- ``INDEX_HTML``：配方列表 → 填参数 → 运行 → 看日志与历史报告；
+- ``WIZARD_HTML``：四步点选建配方（探测、点列表项、点字段、预览保存）；
+- ``TASKS_HTML``：任务列表、状态灯、四道门详情与数据出口。
+
+没有构建步骤，也没有前端框架依赖：改完刷新即可。
 """
 
 INDEX_HTML = """<!doctype html>
@@ -34,6 +39,7 @@ body {
   padding: 14px 22px; border-bottom: 1px solid var(--line); background: var(--panel);
 }
 .brand { font-weight: 650; letter-spacing: 0.01em; }
+.headlink { margin-left: 12px; font-size: 12px; color: var(--info); text-decoration: none; }
 .tag {
   font-family: ui-monospace, Consolas, monospace; font-size: 11px;
   color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
@@ -139,7 +145,10 @@ footer { color: var(--muted); font-size: 11px; margin-top: 30px; }
 </head>
 <body>
 <header class="top">
-  <div class="brand">anti-crawl-kit <span class="tag">ack-ui</span></div>
+  <div class="brand">anti-crawl-kit <span class="tag">ack-ui</span>
+    <a class="headlink" href="/tasks">任务</a>
+    <a class="headlink" href="/wizard">建任务</a>
+  </div>
   <div class="status" id="status">就绪</div>
 </header>
 <main class="layout">
@@ -652,6 +661,7 @@ body { margin:0; background:var(--bg); color:var(--text);
 .top { display:flex; align-items:center; justify-content:space-between;
   padding:14px 22px; border-bottom:1px solid var(--line); background:var(--panel); }
 .brand { font-weight:650; }
+.headlink { margin-left: 12px; font-size: 12px; color: var(--info); text-decoration: none; }
 .tag { font-family:ui-monospace,Consolas,monospace; font-size:11px; color:var(--muted);
   border:1px solid var(--line); border-radius:999px; padding:1px 8px; margin-left:6px; }
 .status { font-size:12px; color:var(--muted); }
@@ -713,7 +723,10 @@ a.link { color:var(--info); }
 </head>
 <body>
 <header class="top">
-  <div class="brand">anti-crawl-kit <span class="tag">新建任务</span></div>
+  <div class="brand">anti-crawl-kit <span class="tag">新建任务</span>
+    <a class="headlink" href="/">配方</a>
+    <a class="headlink" href="/tasks">任务</a>
+  </div>
   <div class="status" id="status">就绪</div>
 </header>
 <nav class="steps">
@@ -1103,6 +1116,324 @@ $('back2').addEventListener('click', function () { show(2); });
 $('back3').addEventListener('click', function () { show(3); });
 
 show(1);
+</script>
+</body>
+</html>
+"""
+
+
+TASKS_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ack-ui · 任务</title>
+<style>
+:root {
+  --bg: #f5f6f8; --panel: #fff; --text: #1f2328; --muted: #656d76;
+  --line: #e3e6ea; --ok: #1a7f37; --warn: #9a6700; --fail: #cf222e;
+  --info: #0969da; --radius: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1216; --panel: #171b21; --text: #e6edf3; --muted: #9aa4b2;
+    --line: #2a313a; --ok: #4ac26b; --warn: #d29922; --fail: #ff7b72;
+    --info: #6cb6ff;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC",
+        "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.top {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 22px; border-bottom: 1px solid var(--line); background: var(--panel);
+}
+.brand { font-weight: 650; letter-spacing: 0.01em; }
+.tag {
+  font-family: ui-monospace, Consolas, monospace; font-size: 11px;
+  color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
+  padding: 1px 8px; margin-left: 6px;
+}
+.headlink { margin-left: 12px; font-size: 12px; color: var(--info); text-decoration: none; }
+.status { font-size: 12px; color: var(--muted); }
+.status.busy { color: var(--warn); }
+.status.ok { color: var(--ok); }
+.status.bad { color: var(--fail); }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 26px 24px 60px; }
+h1 { font-size: 22px; margin: 0 0 6px; font-weight: 650; }
+.desc { color: var(--muted); margin: 0 0 16px; }
+.sched {
+  display: flex; gap: 14px; flex-wrap: wrap; align-items: center;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel); font-size: 12px; margin-bottom: 16px;
+}
+table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); }
+th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); font-size: 13px; vertical-align: top; }
+th { color: var(--muted); font-weight: 500; font-size: 12px; }
+tbody tr[data-id] { cursor: pointer; }
+tbody tr[data-id]:hover, tbody tr.sel { background: var(--bg); }
+.meta { color: var(--muted); font-size: 11px; }
+.mono { font-family: ui-monospace, Consolas, monospace; }
+.chip {
+  display: inline-block; padding: 1px 9px; border-radius: 999px;
+  font-size: 11px; border: 1px solid var(--line); color: var(--muted);
+}
+.chip.ok { color: var(--ok); border-color: var(--ok); }
+.chip.warn { color: var(--warn); border-color: var(--warn); }
+.chip.bad { color: var(--fail); border-color: var(--fail); }
+td.ops { white-space: nowrap; }
+td.ops button {
+  margin-right: 6px; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--line);
+  background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer;
+}
+td.ops button:hover { background: var(--bg); }
+.card {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 16px 18px; margin-top: 18px;
+}
+.card h3 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 500; }
+table.gates { border: 0; margin: 10px 0 4px; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 14px; }
+ul.history { list-style: none; margin: 0; padding: 0; }
+ul.history li {
+  display: flex; justify-content: space-between; gap: 8px;
+  border-bottom: 1px solid var(--line); padding: 4px 0; font-size: 12px;
+}
+ul.history li:last-child { border-bottom: 0; }
+a.link { color: var(--info); text-decoration: none; }
+.ok { color: var(--ok); }
+.warn { color: var(--warn); }
+.bad { color: var(--fail); }
+@media (max-width: 720px) {
+  .wrap { padding: 20px 14px 40px; }
+  .cols { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">anti-crawl-kit <span class="tag">任务</span>
+    <a class="headlink" href="/">配方</a>
+    <a class="headlink" href="/wizard">建任务</a>
+  </div>
+  <div class="status" id="status">就绪</div>
+</header>
+<main class="wrap">
+  <h1>任务</h1>
+  <p class="desc">到点自动跑，跑完过四道门；坏了状态灯会变色。
+    调度只在 ack-ui 或 ack-daemon 开着时生效，关掉窗口就停。</p>
+  <div class="sched" id="sched"><span class="meta">读取调度状态…</span></div>
+  <table>
+    <thead>
+      <tr><th>任务</th><th>状态</th><th>上次</th><th>条数</th><th>基线</th><th>下次</th><th></th></tr>
+    </thead>
+    <tbody id="rows"><tr><td colspan="7" class="meta">加载中…</td></tr></tbody>
+  </table>
+  <section id="detail"></section>
+</main>
+<script>
+function $(id) { return document.getElementById(id); }
+
+function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function setStatus(text, cls) {
+  const el = $('status');
+  el.textContent = text || '';
+  el.className = 'status' + (cls ? ' ' + cls : '');
+}
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  };
+  const res = await fetch(path, options);
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); } catch (e) { data = { error: text }; }
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+const HEALTH = {
+  healthy: ['正常', 'ok'],
+  warning: ['数据下降', 'warn'],
+  degraded: ['可能失效', 'bad'],
+  broken: ['连续失败', 'bad'],
+  pending: ['未运行', ''],
+  disabled: ['已停用', '']
+};
+
+function healthChip(health) {
+  const item = HEALTH[health] || [health || '未知', ''];
+  return '<span class="chip ' + item[1] + '">' + esc(item[0]) + '</span>';
+}
+
+function levelChip(level) {
+  const map = {
+    ok: ['通过', 'ok'], warn: ['提醒', 'warn'],
+    fail: ['失败', 'bad'], skip: ['跳过', '']
+  };
+  const item = map[level] || [level || '—', ''];
+  return '<span class="chip ' + item[1] + '">' + esc(item[0]) + '</span>';
+}
+
+function fmtTime(text) {
+  if (!text) return '—';
+  const value = String(text);
+  if (/^\d{8}-\d{6}$/.test(value)) {
+    return value.slice(4, 6) + '-' + value.slice(6, 8) + ' ' +
+      value.slice(9, 11) + ':' + value.slice(11, 13);
+  }
+  return value.replace('T', ' ').slice(5, 16);
+}
+
+function scheduleText(schedule) {
+  if (!schedule) return '—';
+  const type = schedule.type || '';
+  if (type === 'interval') return '每 ' + (schedule.every || '?');
+  if (type === 'daily') return '每天 ' + (schedule.at || '?');
+  if (type === 'weekly') return '每周第 ' + (schedule.weekday || 1) + ' 天 ' + (schedule.at || '?');
+  if (type === 'cron') return 'cron ' + (schedule.cron || '?');
+  return type || '—';
+}
+
+let rows = [];
+let selected = '';
+
+function renderSched(sched) {
+  const next = (sched.next || []).map(function (item) {
+    return esc(item.task_id) + ' · ' + esc(fmtTime(item.at));
+  }).join('　');
+  let html = '<span class="' + (sched.running ? 'ok' : 'warn') + '">' +
+    (sched.running ? '调度中' : '调度未启动（--no-scheduler 或 ack-daemon 未开）') + '</span>' +
+    '<span class="meta">每 ' + esc(Math.round(Number(sched.tick_seconds) || 0)) + 's 扫描</span>';
+  if (next) html += '<span class="meta">接下来：' + next + '</span>';
+  if (sched.errors && sched.errors.length) {
+    html += '<span class="bad">' + sched.errors.map(esc).join('；') + '</span>';
+  }
+  $('sched').innerHTML = html;
+}
+
+function renderRows() {
+  const body = $('rows');
+  if (!rows.length) {
+    body.innerHTML = '<tr><td colspan="7" class="meta">还没有任务。' +
+      '把 YAML 放到 tasks/ 目录，或用 POST /api/tasks 创建。</td></tr>';
+    return;
+  }
+  body.innerHTML = rows.map(function (row) {
+    if (!row.id) {
+      return '<tr><td colspan="7" class="bad">' + esc(row.error || row.title) + '</td></tr>';
+    }
+    const on = row.enabled !== false;
+    return '<tr data-id="' + esc(row.id) + '"' + (row.id === selected ? ' class="sel"' : '') + '>' +
+      '<td><strong>' + esc(row.title || row.id) + '</strong>' +
+        '<div class="meta mono">' + esc(row.id) + ' · ' + esc(row.recipe) + '</div></td>' +
+      '<td>' + healthChip(on ? row.health : 'disabled') + '</td>' +
+      '<td class="mono">' + esc(fmtTime(row.last_run_at)) + '</td>' +
+      '<td>' + esc(Number(row.last_count) || 0) + '</td>' +
+      '<td>' + (row.baseline_count ? esc(Math.round(Number(row.baseline_count))) : '—') + '</td>' +
+      '<td class="mono">' + esc(fmtTime(row.next_run_at)) + '</td>' +
+      '<td class="ops">' +
+        '<button data-act="run" data-id="' + esc(row.id) + '">运行</button>' +
+        '<button data-act="toggle" data-id="' + esc(row.id) + '" data-enabled="' +
+          (on ? 'false' : 'true') + '">' + (on ? '停用' : '启用') + '</button>' +
+      '</td></tr>';
+  }).join('');
+}
+
+async function loadDetail(id) {
+  try {
+    const detail = await api('/api/tasks/' + encodeURIComponent(id) + '/state');
+    const task = detail.task || {};
+    const state = detail.state || {};
+    const gates = (state.last_gates || []).map(function (gate) {
+      return '<tr><td class="mono">' + esc(gate.gate) + '</td><td>' + esc(gate.name) + '</td>' +
+        '<td>' + levelChip(gate.level) + '</td><td>' + esc(gate.detail) + '</td></tr>';
+    }).join('');
+    const recent = (detail.recent || []).map(function (item) {
+      return '<li><a class="link" href="' + esc(item.url) + '" target="_blank" rel="noopener">' +
+        esc(fmtTime(item.at)) + '</a><span class="meta">' + esc(Number(item.count) || 0) +
+        ' 条 · ' + esc(item.status) + '</span></li>';
+    }).join('');
+    const exports = (state.last_exports || []).map(function (item) {
+      return '<li><span>' + esc(item.format) + '</span><span class="meta">' +
+        (item.ok ? '<span class="ok">OK</span>' : '<span class="bad">失败</span>') +
+        ' ' + esc(item.detail) + '</span></li>';
+    }).join('');
+    $('detail').innerHTML = '<div class="card">' +
+      '<h3>任务详情</h3>' +
+      '<div class="meta">配方 <span class="mono">' + esc(task.recipe) + '</span> · 节奏 ' +
+        esc(scheduleText(task.schedule)) + ' · 告警 ' +
+        esc((task.alerts && task.alerts.channels || []).join(' / ') || 'console') + '</div>' +
+      (state.last_error ? '<p class="bad">判定原因：' + esc(state.last_error) + '</p>' : '') +
+      '<table class="gates"><thead><tr><th>门</th><th>名称</th><th>结果</th><th>说明</th></tr></thead>' +
+      '<tbody>' + (gates || '<tr><td colspan="4" class="meta">还没有运行记录</td></tr>') +
+      '</tbody></table>' +
+      '<div class="cols"><div><h3>最近运行</h3><ul class="history">' +
+        (recent || '<li class="meta">暂无</li>') +
+      '</ul></div><div><h3>数据出口</h3><ul class="history">' +
+        (exports || '<li class="meta">未配置 outputs</li>') +
+      '</ul></div></div></div>';
+    selected = id;
+    renderRows();
+  } catch (e) {
+    setStatus(e.message, 'bad');
+  }
+}
+
+async function load() {
+  try {
+    const results = await Promise.all([api('/api/tasks'), api('/api/scheduler')]);
+    rows = results[0] || [];
+    renderSched(results[1] || {});
+    renderRows();
+    if (selected) await loadDetail(selected);
+    setStatus('已刷新 ' + new Date().toLocaleTimeString(), '');
+  } catch (e) {
+    setStatus(e.message, 'bad');
+  }
+}
+
+async function act(action, id, enabled) {
+  setStatus(action === 'run' ? '已提交运行…' : '正在更新…', 'busy');
+  try {
+    if (action === 'run') {
+      const data = await api('/api/tasks/' + encodeURIComponent(id) + '/run', {});
+      setStatus('已启动作业 ' + data.job_id + '，稍后自动刷新', 'busy');
+      setTimeout(load, 1500);
+    } else {
+      await api('/api/tasks/' + encodeURIComponent(id) + '/enable', { enabled: enabled });
+      await load();
+      setStatus(enabled ? '已启用' : '已停用', 'ok');
+    }
+  } catch (e) {
+    setStatus(e.message, 'bad');
+  }
+}
+
+$('rows').addEventListener('click', function (event) {
+  const button = event.target.closest('button[data-act]');
+  if (button) {
+    event.stopPropagation();
+    act(button.dataset.act, button.dataset.id, button.dataset.enabled === 'true');
+    return;
+  }
+  const row = event.target.closest('tr[data-id]');
+  if (row) { selected = row.dataset.id; renderRows(); loadDetail(selected); }
+});
+
+load();
+setInterval(load, 10000);
 </script>
 </body>
 </html>

@@ -1,62 +1,62 @@
 {
-  "goal": "交付 P1 可视化建任务向导：ack-ui 新增 /wizard 四步（探测 → 点选列表项 → 点选字段 → 预览保存），让不写 YAML 的人也能建出能跑的配方；同一轮修掉独立代码评审与安全评审提出的 12 条问题，重点是「保存前必须验证」和「向导不能把 cookie / 内网 / 任意路径暴露出去」。",
+  "goal": "交付 P2：把「能跑一次的配方」变成「长期自己跑、坏了会叫人」的任务系统。新增任务定义、四道门、告警状态机、调度器、数据出口与控制台任务页，并修掉实现过程中自查发现的 7 条问题（报告目录错位、daemon 提前退出、告警静音、state 被当报告、id 静默截断、时间格式错、cron 语义）。",
   "ui_change": true,
   "acceptance_criteria": [
     {
-      "criterion": "向导四步能在真实浏览器里走完并保存配方",
+      "criterion": "任务 = 配方 + 节奏 + 守卫 + 告警 + 出口，坏输入挡在落盘前",
       "result": "PASS",
-      "evidence": "UI 冒烟（headless Chrome，真实 ack-ui）：步骤 1 探测完成（形态 ssr）、步骤 2 列表项命中 5 条、步骤 3 两次字段确认、步骤 4 覆盖率 100% → 预览 5 条 → 保存 ui_smoke.yaml（试运行 5 条），控制台 0 error，截图 .prctl/artifacts/local/wizard-step4.png"
+      "evidence": "tests/test_tasks.py 35 例：id 穿越/大写/超长、recipe 越界/缺失、cron 段数、drop_threshold 边界、未知输出格式、未知告警通道、坏文件不阻断好文件、原子写与删除"
     },
     {
-      "criterion": "保存前必须试跑；0 条、失败或覆盖率不足都不落盘",
+      "criterion": "四道门能区分 ok / warn / fail / skip，前置门失败时后续门老实跳过",
       "result": "PASS",
-      "evidence": "wizard_save 先 measure_coverage（0 命中或 <50% 直接 400），再 run_recipe dry-run（status!=done 或 count<=0 拒绝）；tests/test_ui_wizard.py 覆盖 dry-run 0 条、dry-run failed、低覆盖率、同名覆盖四种拒绝路径"
+      "evidence": "tests/test_task_guard.py 25 例：G1 超时与验证墙、G2 条数与空壳、G3 基线与门槛抬升、G4 字段缺失/重复/长度突变；G1 fail 后三门诊断为 skip 且 ok 为 None"
     },
     {
-      "criterion": "SSR 走 HTTP，SPA / ssr_state / 不兼容选择器 / html 字段走浏览器",
+      "criterion": "告警只在状态跃迁时发，冷却期内不重复",
       "result": "PASS",
-      "evidence": "test_build_recipe_ssr_uses_http_not_browser（http_get+extract_html）；test_build_recipe_non_ssr_opens_browser（spa_shell/unknown/空）；test_build_recipe_ssr_state_uses_browser；不兼容选择器参数化 4 例；test_build_recipe_html_field_uses_browser"
+      "evidence": "tests/test_alerts.py 22 例：first / escalated / recovered / repeat / quiet 五种决策；连续 3 次 degraded 升级 broken；冷却 3 小时不重发、30 小时重发；state.json 往返与坏 JSON 兜底"
     },
     {
-      "criterion": "真实浏览器端到端：点选 → 保存 → 复跑配方",
+      "criterion": "调度时间计算正确，错过不惊群",
       "result": "PASS",
-      "evidence": "e2e_wizard.py（真实 Chrome 151 headless + 本地 5 条卡片页）：probe shape=ssr、confirm 5 条、verify 100%、save count=5；复跑 fetch ok → extract ok → guard ok，count=5"
+      "evidence": "tests/test_scheduler.py 25 例：cron 通配/区间/步长/7=周日、daily 今日与明日、weekly 锚点、interval 锚定上次；间隔任务错过 48h 记 missed 不跑；单次补跑上限 1 时另两个记 missed"
     },
     {
-      "criterion": "全部测试与静态检查通过",
+      "criterion": "数据出口能被 Excel / SQLite / 下游脚本直接消费",
       "result": "PASS",
-      "evidence": "python -m pytest tests -q --cov → 745 passed, 2 skipped；TOTAL 10539 statements / 3022 missed / 71%；ruff check . → All checks passed；mypy src → Success: no issues found in 68 source files"
+      "evidence": "tests/test_data_out.py 17 例：CSV 带 UTF-8 BOM 与列顺序、JSONL 一行一条、SQLite 同批次幂等/跨批次累积/新字段补列/表名列名清洗、webhook 成功与失败、diff_records 增删改与 limit"
     },
     {
-      "criterion": "浏览器 profile 的 cookie 不再能被 /runs/ 读走",
+      "criterion": "控制台把任务跑通并把四道门、导出、最近报告落到同一目录",
       "result": "PASS",
-      "evidence": "默认 profile 改为 <runs 的同级>/.wizard_profile；/runs/ 只放行 .html/.json 且拒绝点开头路径段；所有响应加 nosniff；test_wizard_profile_is_outside_runs + test_runs_serve_blocks_hidden_paths + test_runs_serve_only_report_suffixes"
+      "evidence": "tests/test_ui_tasks.py 14 例：save_task 拒绝坏 id/缺配方、停用状态不被覆盖、tasks 列出 pending、立即运行后 healthy、低条数 degraded、state.json 与报告同目录、6 条 HTTP 路由与 4xx 映射"
     },
     {
-      "criterion": "恶意目标页无法通过 window.__ACK_PICK 打同源 XSS",
+      "criterion": "ack-daemon --once 按真实结果返回退出码",
       "result": "PASS",
-      "evidence": "renderItemPending 的 c.count 与 renderFieldPending 的 p.hits_in_item 改为 esc(Number(x)||0)；ui_assets.py 其余插值复核为 esc/textContent"
+      "evidence": "零网络临时工作区：min_count=1 时输出 `[DONE] demo: done，health=healthy`、`[OK] 本轮结束`、exit=0；min_count=10 时输出告警文案（上次正常 / 本次 2 条 / 判定原因 2 条 < 要求 10 条）、`[FAIL] 本轮存在失败任务`、exit=1"
     },
     {
-      "criterion": "探测默认拒绝内网与云元数据，重定向后复查",
+      "criterion": "/tasks 页面在真实浏览器里能运行任务并展示四道门",
       "result": "PASS",
-      "evidence": "test_probe_rejects_private_address_without_flag：127.0.0.1 与 169.254.169.254 均 PermissionError；wizard_probe 在 open 后用最终 session.url 再校验，不合格不执行 inject/candidates；--allow-private 才放行"
+      "evidence": "headless Chrome + 真实 ack-ui：行渲染、调度条「调度中 / 每 2s 扫描 / 接下来 demo」、点运行后状态灯「正常」、详情 4 行门（G1 通过、G2 通过 2 条、G3 跳过、G4 通过）、导出 csv OK、控制台 0 error、截图 .prctl/artifacts/local/tasks-page.png"
     },
     {
-      "criterion": "写接口拒绝跨站表单，文件名不能越界或触发 UNC",
+      "criterion": "全量测试与静态检查通过，既有功能无回归",
       "result": "PASS",
-      "evidence": "test_post_requires_json_content_type（415）、test_post_rejects_cross_site_origin（403）；test_save_rejects_unsafe_filename 覆盖 sub/、C:/、//host/share/、.hidden 四类"
+      "evidence": "pytest → 884 passed, 2 skipped；coverage TOTAL 11875 / 3202 / 73%；ruff check . → All checks passed；mypy src → 74 source files 0 errors；0.16.0 的 745 例全部保留通过"
     },
     {
-      "criterion": "向导生成的配方只允许探测时的域名",
+      "criterion": "数据出口不能写出 runs/<task>/ 目录",
       "result": "PASS",
-      "evidence": "build_recipe_dict 写入 allow_hosts=[hostname]；test_build_recipe_ssr_uses_http_not_browser 断言 allow_hosts == [\"example.com\"]"
+      "evidence": "test_export_records_blocks_path_escape：outputs.dir=../escape 返回 ok=false + 「越界」，且父目录没有生成 escape 目录；_resolve_inside 在 resolve 后做 relative_to"
     }
   ],
   "commands": [
     {
       "command": "python -m pytest tests -q --cov=anti_crawl_kit --cov-report=term",
-      "output": "745 passed, 2 skipped in 21.97s；TOTAL 10539 3022 71%"
+      "output": "884 passed, 2 skipped in 23.98s；TOTAL 11875 3202 73%"
     },
     {
       "command": "python -m ruff check .",
@@ -64,60 +64,65 @@
     },
     {
       "command": "python -m mypy src",
-      "output": "Success: no issues found in 68 source files"
+      "output": "Success: no issues found in 74 source files"
     },
     {
-      "command": "python C:\\Windows\\Temp\\opencode\\e2e_wizard.py",
-      "output": "probe shape=ssr / confirm item 5 条 / verify ok=True 100% / save e2e_list.yaml dry_run count=5 / 复跑 fetch ok, extract ok, guard ok, count=5 / RESULT: PASS"
+      "command": "python -m anti_crawl_kit.tools.daemon_cli --tasks ... --recipes ... --runs ... --once --timeout 60",
+      "output": "ok 场景：1 个任务排期就绪 / [RUN] demo: running / [DONE] demo: done，health=healthy / [OK] 本轮结束 / exit=0；bad 场景：health=degraded + 完整告警文案 / [FAIL] 本轮存在失败任务 / exit=1"
     },
     {
-      "command": "python C:\\Windows\\Temp\\opencode\\ui_smoke_wizard.py",
-      "output": "步骤 1 探测完成（ssr）/ 步骤 2 列表项命中 5 条 / 步骤 3 字段 name+link / 覆盖率 100% / 步骤 4 预览 5 条 / 保存 ui_smoke.yaml（试运行 5 条）/ 控制台错误 0 / RESULT: PASS"
+      "command": "python C:\\Windows\\Temp\\opencode\\ui_smoke_tasks.py",
+      "output": "行渲染 OK / 调度中 每 2s / 运行后「正常」/ 四道门 4 行 / 导出 csv OK 1 列 / 落盘 5 个文件 / 控制台错误 0 / RESULT: PASS"
     }
   ],
   "run_evidence": {
-    "start_command": "python -m anti_crawl_kit.ui --port 8780 --recipes <tmp>/recipes --runs <tmp>/runs",
+    "start_command": "python -m anti_crawl_kit.ui --port 8767 --recipes <tmp>/recipes --tasks <tmp>/tasks --runs <tmp>/runs --tick 2",
     "screenshots": [
-      ".prctl/artifacts/local/wizard-step4.png"
+      ".prctl/artifacts/local/tasks-page.png"
     ],
     "logs": [
-      "步骤 1 探测完成: 页面商品列表 形态 ssr · 数据在 HTML，直接解析，不要开浏览器。",
-      "步骤 2 列表项: 列表项命中 5 条",
-      "步骤 3 字段: 已添加字段 name",
-      "覆盖率: 所有字段覆盖率 100%",
-      "步骤 4 预览: 共 5 条，下面是前 5 条",
-      "保存: 已保存 ui_smoke.yaml（试运行 5 条）",
-      "落盘配方: ['ui_smoke.yaml']；控制台错误: 0",
-      "e2e 复跑配方: [('fetch', 'ok'), ('extract', 'ok'), ('guard', 'ok')]，count=5"
+      "行渲染: 示例任务 | demo · demo.yaml | 未运行 — 0 — 12-01 20:34 运行 停用",
+      "调度条: 调度中 | 每 2s 扫描 | 接下来：demo · 12-01 20:34",
+      "运行后: 正常 | 12-01 18:34 | 2 | —",
+      "四道门: G1 通过 0.0s / G2 通过 2 条（要求 ≥ 1）/ G3 跳过（无基线）/ G4 通过",
+      "数据出口: csv OK 1 列",
+      "落盘: 20261201-183406.html, .json, latest.html, latest.json, state.json",
+      "ack-daemon --once: ok exit=0；低于 min_count exit=1"
     ]
   },
   "impact": {
     "affected_modules": [
-      "src/anti_crawl_kit/pick.py（新增 PickSession / 选择器校验 / build_recipe_dict·yaml / SSR 路径判定）",
-      "src/anti_crawl_kit/pick_overlay.py（新增注入脚本常量）",
-      "src/anti_crawl_kit/recipe.py（新增 extract_html、browser_extract 两个步骤）",
-      "src/anti_crawl_kit/ui.py（/wizard、8 个 /api/wizard/*、安全边界收紧、会话清扫）",
-      "src/anti_crawl_kit/ui_assets.py（WIZARD_HTML 四步前端）",
-      "tests/test_pick.py、test_recipe_extract.py、test_ui_wizard.py（新增 74 例）",
-      "README.md、CHANGELOG.md、docs/29、docs/product/*（使用说明与方案文档）"
+      "src/anti_crawl_kit/tasks.py（新增：任务模型、校验、YAML 读写、列收集）",
+      "src/anti_crawl_kit/task_guard.py（新增：G1~G4 与 GuardReport）",
+      "src/anti_crawl_kit/alerts.py（新增：告警状态机、文案、通道、state.json）",
+      "src/anti_crawl_kit/scheduler.py（新增：cron/interval/daily/weekly、补跑、tick）",
+      "src/anti_crawl_kit/data_out.py（新增：CSV/JSONL/SQLite/Webhook 与字段级 diff）",
+      "src/anti_crawl_kit/tools/daemon_cli.py（新增：ack-daemon，含 --once）",
+      "src/anti_crawl_kit/ui.py（任务接线、6 个路由、settled、wait_jobs、任务报告目录）",
+      "src/anti_crawl_kit/ui_assets.py（TASKS_HTML + 三个页面互链）",
+      "src/anti_crawl_kit/runs.py（AUTO_SKIP_STEMS 增加 state）",
+      "src/anti_crawl_kit/tools/ack_cli.py（ack daemon 子命令）",
+      "pyproject.toml（ack-daemon 入口）",
+      "tests/test_tasks.py、test_task_guard.py、test_alerts.py、test_scheduler.py、test_data_out.py、test_ui_tasks.py（新增 138 例）",
+      "README.md、CHANGELOG.md、docs/29、docs/product/01、docs/product/03（说明与实现记录）"
     ],
-    "compatibility": "既有 CLI、配方格式、/api/recipes、/api/run、/runs/ 报告路径均未改签名。行为变化只有三处，且都是收紧：/runs/ 不再返回非 html/json 文件；写接口有 body 时必须是 application/json；向导默认拒绝内网地址（新增 --allow-private 显式放开）。既有的 671 个测试全部保留并通过。",
-    "risk_notes": "主风险在浏览器线程模型：PickSession 的 page 绑定创建线程，所有调用经 worker 队列串行；新增的探测串行锁与 30 秒清扫线程都在锁外关闭浏览器，避免持锁 join。覆盖率门槛可能让部分「字段只在少数卡片出现」的页面无法保存，这是有意为之——保存一个大量空字段的配方，比拒绝更糟。"
+    "compatibility": "既有 CLI、配方格式、`/api/recipes`、`/api/run`、`/api/jobs/*`、`/runs/` 路径均未改签名。新增的是 `/tasks` 页面、`/api/tasks*`、`/api/scheduler`、`ack-daemon`。行为变化只有一处收紧：`--baseline auto` 跳过 `state.json`（它本来就不是运行报告）。0.16.0 的 745 例全部保留通过。",
+    "risk_notes": "调度器与 UI 同进程，控制台崩溃会停掉调度——长期挂机必须用 ack-daemon，文档已写明两者只能开一个。告警去重依赖 state.json 的原子写；损坏时按「没有历史」处理，宁可多发一次也不静默。SQLite 用「删同批次再插入」保证幂等，没有跨进程事务保护，单进程调度下够用。"
   },
   "security": {
-    "secrets": "向导 profile 默认移出 --runs，落在 <runs 的同级>/.wizard_profile；/runs/ 只放行 html/json 并跳点开头路径，响应加 nosniff。错误信息与日志仍走 redact_mapping，未新增凭据输出。",
-    "input_validation": "probe 只允许 http/https，默认拒绝 loopback/私网/链路本地/保留/组播地址，重定向后复查最终 URL；filename 走单段白名单，拒绝目录、盘符、UNC 与点开头；写接口有 body 时强制 application/json，Origin 必须同源；请求体上限 1MB。",
-    "authz": "仍是本机单用户工具，没有账号体系；默认只监听 127.0.0.1，非回环监听时启动日志给出警告。跨站请求由 Content-Type + Origin 挡住，不引入 token。",
-    "dependencies": "无新增运行时依赖。向导沿用 patchright（可选 extra browser）与 PyYAML（可选 extra config），缺失时仍是 503 / 明确安装提示。"
+    "secrets": "任务文件、state.json、日志都不写 cookie/token；执行事件沿用 redact_mapping。导出文件含抓取数据，落在 runs/<task>/ 内，由用户自己决定是否外发。",
+    "input_validation": "任务 YAML：id 白名单（小写字母数字下划线短横线，≤60）、recipe 必须落在 recipes 目录内、cron 5 段、drop_threshold ∈ [0,1)；导出路径 resolve 后必须留在 runs/<task>/ 内；SQLite 表名/列名清洗并参数化；webhook 只允许 http/https。",
+    "authz": "仍是本机单用户工具，无账号体系；新增任务读写接口复用 P1 的 CSRF 防线（有 body 必须 application/json、Origin 同源），默认只监听 127.0.0.1，非回环监听打印警告。",
+    "dependencies": "零新增运行时依赖：CSV/JSONL/SQLite/urllib 都是标准库，调度与告警也是标准库；YAML 仍走可选 extra config。"
   },
   "rollback": {
-    "flag": "无运行时开关（库项目）：通过版本回退",
+    "flag": "无运行时开关；按版本回退",
     "steps": [
-      "删除远端 tag：git push --delete origin v0.16.0",
-      "git revert <本次合并提交>",
-      "pip install anti-crawl-kit==0.15.1，或把依赖固定到 0.15.1"
+      "git revert <P2 合并提交>",
+      "pip install anti-crawl-kit==0.16.0（或把依赖固定到 0.16.0）",
+      "删除 tasks/ 下的任务文件（回退后的调度器不认识它们）"
     ],
-    "verification": "回退后 python -m pytest -q 应回到 671 passed / 2 skipped；GET /wizard 返回 404（该路由随本版本引入）；python -m mypy src 回到 66 source files 0 errors",
+    "verification": "回退后 python -m pytest -q 应回到 745 passed / 2 skipped；GET /tasks 返回 404；ack-daemon 命令不存在；runs/ 下已有报告与 state.json 不受影响（只是不再更新）",
     "data_reversible": true
   }
 }

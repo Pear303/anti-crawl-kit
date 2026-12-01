@@ -441,3 +441,72 @@ runs/
 7. `ack-daemon` + 三平台文档
 
 **第 1、2 步做完，即使没有界面，也已经能通过 `ack-recipe` + 一个 cron 实现 80% 的价值**——这是可交付的最小颗粒。
+
+---
+
+## 十三、实现记录（2026-12-01）
+
+### 13.1 实际交付
+
+| 设计项 | 落地 | 说明 |
+|---|---|---|
+| `tasks.py` 领域模型 | ✅ | `Task` / `Schedule` / `GuardConfig` / `AlertConfig` / `OutputConfig`，读写与校验 |
+| `task_guard.py` 四道门 | ✅ | G1~G4 + `GuardReport`；模块名避开既有 `guard.py` |
+| `alerts.py` 状态机 | ✅ | 跃迁判定、文案、通道、`state.json` 原子写 |
+| `scheduler.py` | ✅ | 纯函数时间计算 + 每 tick 扫描 + 补跑上限 |
+| `data_out.py` 数据出口 | ✅ | CSV / JSONL / SQLite / Webhook + `diff_records` |
+| `UiService` 接线 | ✅ | `start_task` / `tasks` / `task_state` / `save_task` / `enable_task` / `_after_task_run` |
+| `/api/tasks/*` | ✅ | 列表、创建、详情、运行、启停、调度状态 |
+| `/tasks` 前端 | ✅ | 状态灯、四道门详情、最近报告、导出结果；10 秒刷新 |
+| `ack-daemon` | ✅ | 常驻循环 + `--once`；`ack daemon` 等价子命令 |
+
+新增测试 6 个文件、138 例（另有 `ack daemon` 让既有参数化测试多 1 例）：
+`test_tasks.py`（35）、`test_task_guard.py`（25）、`test_alerts.py`（22）、
+`test_scheduler.py`（25）、`test_data_out.py`（17）、`test_ui_tasks.py`（14）。
+
+### 13.2 与设计的偏差（都是有意的）
+
+1. **任务报告落 `runs/<task_id>/`，不是 `runs/<recipe_id>/`**：设计里 state 按任务存、
+   报告按配方存，两者目录不同。结果是 G3 基线、任务详情、导出三处各看各的目录，
+   基线永远为空。任务运行统一用 task_id 做目录名；手动跑配方（没有 task）仍按 recipe_id。
+2. **G3 的 fail 分支在正常路径不可达**：G2 先把门槛抬到「中位数 × 50%」，而 G3 只在
+   `< 20%` 时 fail，所以 G3 实际只会出 warn。保留 fail 作为防御性冗余（例如 G2 被显式
+   关掉时），单元测试直接调 `_g3` 覆盖。
+3. **`--once` 需要 `settled` 标记**：`job.status` 在落盘后就变成 `done`，但四道门、告警、
+   导出还在跑。只看状态会让 daemon 提前退出，写出半截 `state.json`。`UiJob.settled`
+   在后处理结束后才置 True，`wait_jobs` 两个条件都看。
+4. **告警的「成功」按渠道判定**：只有至少一个渠道返回 `ok` 才更新 `last_alert_at`；
+   全部失败时下一次仍会重试。否则一个配错 webhook 的任务会永久静音。
+5. **`state.json` 加进 `AUTO_SKIP_STEMS`**：它不是运行报告，不能被 `--baseline auto`
+   当成历史，也不能出现在「最近运行」列表里。
+6. **cron 的日与周按 AND**：标准 cron 是 OR，但「每月 1 号且周一」更符合直觉；
+   本项目选择可预测，且在 `parse_cron` docstring 里写明。
+7. **前端不做任务创建表单**：P2 的创建入口仍是 YAML 与 `POST /api/tasks`。
+   表单要和 P1 向导合并成「建任务」一条流，留给 P2.1；现在硬塞一个半成品表单
+   只会让两条创建路径各说各话。
+
+### 13.3 验证证据
+
+```
+pytest -q                 884 passed, 2 skipped
+coverage                  TOTAL 11875 statements, 73%
+ruff check .              All checks passed
+mypy src                  Success: no issues found in 74 source files
+```
+
+真实浏览器冒烟（`C:\Windows\Temp\opencode\ui_smoke_tasks.py`，headless Chrome）：
+
+- `/tasks` 渲染任务行，调度条显示「调度中 / 每 2s 扫描 / 接下来 demo · 20:34」；
+- 点「运行」后状态灯从「未运行」变「正常」，上次 12-01 18:34，2 条；
+- 详情页四道门 4 行：G1 通过（0.0s）、G2 通过（2 条 ≥ 1）、G3 跳过（无基线）、G4 通过；
+- 导出 `csv` 显示 OK；落盘 `20261201-183406.json|html`、`latest.*`、`state.json`；
+- 控制台 0 error，截图 `C:\Windows\Temp\opencode\tasks-page.png`。
+
+### 13.4 已知缺口
+
+- 调度器与 `ack-ui` 同进程，关掉控制台就停；长期挂机用 `ack-daemon`，目前还没有
+  systemd / 计划任务模板（设计 §5.2 的片段还没落进 README）。
+- 任务创建没有前端表单，需要手写 YAML 或调 API。
+- Webhook 出口不做重试与签名；失败只记一条 `ok=false`。
+- SQLite 用「删同批次再插入」保证幂等，没有事务级并发保护；单进程调度下够用。
+- 补跑只按「错过时长」判断，没有考虑时区变化（`tz` 字段当前只记录，不参与计算）。

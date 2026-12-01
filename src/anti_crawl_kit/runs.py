@@ -19,8 +19,9 @@ from typing import Any
 
 from .report import detect_kind, load_json, render_html
 
-# --baseline auto 不当作基线的文件名：latest 是副本，index/report 是索引
-AUTO_SKIP_STEMS = {"latest", "index", "report"}
+# --baseline auto 不当作基线的文件名：latest 是副本，index/report 是索引，
+# state 是 P2 的告警状态（不是一次运行的结果）
+AUTO_SKIP_STEMS = {"latest", "index", "report", "state"}
 
 # Windows 不允许用这些名字做目录/文件
 _WINDOWS_RESERVED = {
