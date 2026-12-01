@@ -1,0 +1,57 @@
+{
+  "pr": "local",
+  "round": 3,
+  "context": "delta",
+  "conclusion": "pass",
+  "findings": [
+    {
+      "id": "R3-001",
+      "severity": "P1",
+      "category": "compatibility",
+      "file": "src/anti_crawl_kit/ui.py",
+      "line": 1380,
+      "problem": "`/diff` 的坏参数（不存在的 before stem、报告不足两份）抛 `ValueError`，但 GET 路由只映射 FileNotFoundError/PermissionError/KeyError，用户拿到 500 而不是可读的 400。",
+      "evidence": "`test_http_task_diff_and_page` 里 `?before=nope` 首次返回 500；`do_GET` 的异常链没有 ValueError 分支，直接落到兜底。",
+      "disposition": "fixed",
+      "disposition_note": "`do_GET` 增加 `except ValueError → 400`，放在 KeyError（404）之前，不改变作业不存在的语义。测试断言 400。"
+    },
+    {
+      "id": "R3-002",
+      "severity": "P2",
+      "category": "compatibility",
+      "file": "src/anti_crawl_kit/data_out.py",
+      "line": 87,
+      "problem": "对比只认 `steps[*].output.items`；手工构造的报告或早期版本把记录放在顶层 `items` 时，页面会显示「0 条」而不是真实数据。",
+      "evidence": "`records_from_report` 最初只遍历 steps；`diff_records` 拿到空列表后 added/removed 全为 0，看起来像「没有差异」。",
+      "disposition": "fixed",
+      "disposition_note": "增加顶层 `items` 兜底，并过滤非 Mapping 项。`test_records_from_report_falls_back_to_top_level_items` 与 `ignores_broken_entries` 覆盖。"
+    },
+    {
+      "id": "R3-003",
+      "severity": "P2",
+      "category": "goal",
+      "file": "src/anti_crawl_kit/data_out.py",
+      "line": 236,
+      "problem": "Webhook 重试草案对所有失败一律重试，包括 400/404；地址写错时会白等 3 次退避，还会把无效请求重复发给对方。",
+      "evidence": "首版循环只有 `except Exception`，没有按状态码分流；4xx 与 5xx 走同一条重试路径。",
+      "disposition": "fixed",
+      "disposition_note": "`_retryable_status` 只放行 5xx 与 429；其它 4xx 立即返回 `HTTP 404` 之类的 detail。`test_export_webhook_does_not_retry_4xx` 断言只调用 1 次。"
+    },
+    {
+      "id": "R3-004",
+      "severity": "P2",
+      "category": "impact",
+      "file": "src/anti_crawl_kit/ui.py",
+      "line": 601,
+      "problem": "对比页的 `runs` 下拉只返回最近 10 份报告，更早的两次无法在页面上选；用户会以为历史被删了。",
+      "evidence": "`task_diff` 里 `files[:10]`；报告目录实际可能有几十份。",
+      "disposition": "explained",
+      "disposition_note": "有意的取舍：下拉里塞几十个选项反而难选，默认对比最近两份已覆盖 90% 场景；更早的对比用 API 传 `before`/`after` stem（页面也接受 URL 参数）。P3.1 可换成日期选择器。"
+    }
+  ],
+  "filtered": {
+    "style": 2,
+    "redundancy": 1,
+    "other": 3
+  }
+}

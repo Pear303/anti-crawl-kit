@@ -1,62 +1,47 @@
 {
-  "goal": "交付 P2：把「能跑一次的配方」变成「长期自己跑、坏了会叫人」的任务系统。新增任务定义、四道门、告警状态机、调度器、数据出口与控制台任务页，并修掉实现过程中自查发现的 7 条问题（报告目录错位、daemon 提前退出、告警静音、state 被当报告、id 静默截断、时间格式错、cron 语义）。",
+  "goal": "交付 P3：让数据「可用、可比」。补上字段级对比页面（/diff 与 GET /api/tasks/<id>/diff）与 Webhook 重试（网络错误/5xx/429 指数退避，4xx 立即放弃），并修掉实现中发现的 3 个问题（坏 stem 返回 500、报告记录来源不兼容、重试策略过宽）。",
   "ui_change": true,
   "acceptance_criteria": [
     {
-      "criterion": "任务 = 配方 + 节奏 + 守卫 + 告警 + 出口，坏输入挡在落盘前",
+      "criterion": "字段级对比默认取最近两份报告，按主键分新增 / 删除 / 字段变化",
       "result": "PASS",
-      "evidence": "tests/test_tasks.py 35 例：id 穿越/大写/超长、recipe 越界/缺失、cron 段数、drop_threshold 边界、未知输出格式、未知告警通道、坏文件不阻断好文件、原子写与删除"
+      "evidence": "test_task_diff_defaults_to_latest_two：before=20261201、after=20261202，added/removed/changed 各 1，changed 里 price before/after 正确，runs 列表新→旧"
     },
     {
-      "criterion": "四道门能区分 ok / warn / fail / skip，前置门失败时后续门老实跳过",
+      "criterion": "可以指定任意两次运行与主键；坏输入返回 400",
       "result": "PASS",
-      "evidence": "tests/test_task_guard.py 25 例：G1 超时与验证墙、G2 条数与空壳、G3 基线与门槛抬升、G4 字段缺失/重复/长度突变；G1 fail 后三门诊断为 skip 且 ok 为 None"
+      "evidence": "test_task_diff_respects_explicit_runs_and_key（key=name，added/removed 各 1）；test_task_diff_rejects_unknown_run（「找不到这次运行」）；test_task_diff_requires_two_runs（「至少需要两次运行」）；HTTP 层 ValueError 映射 400"
     },
     {
-      "criterion": "告警只在状态跃迁时发，冷却期内不重复",
+      "criterion": "对比页面在真实浏览器里能展示汇总与逐字段变化",
       "result": "PASS",
-      "evidence": "tests/test_alerts.py 22 例：first / escalated / recovered / repeat / quiet 五种决策；连续 3 次 degraded 升级 broken；冷却 3 小时不重发、30 小时重发；state.json 往返与坏 JSON 兜底"
+      "evidence": "headless Chrome 打开 /diff?task=demo：汇总 [1,1,1]，范围「12-01 09:00（2 条）→ 12-02 09:00（2 条），主键 id」，变化表「1 | price | 10 | 12」，下拉 2 个选项，控制台 0 error，截图 .prctl/artifacts/local/diff-page.png"
     },
     {
-      "criterion": "调度时间计算正确，错过不惊群",
+      "criterion": "记录来源同时兼容 steps 输出与顶层 items",
       "result": "PASS",
-      "evidence": "tests/test_scheduler.py 25 例：cron 通配/区间/步长/7=周日、daily 今日与明日、weekly 锚点、interval 锚定上次；间隔任务错过 48h 记 missed 不跑；单次补跑上限 1 时另两个记 missed"
+      "evidence": "test_records_from_report_reads_step_output / falls_back_to_top_level_items / ignores_broken_entries / empty_when_missing 四例；主路径为 steps[*].output.items，兼容手工报告"
     },
     {
-      "criterion": "数据出口能被 Excel / SQLite / 下游脚本直接消费",
+      "criterion": "Webhook 对 5xx / 429 / 网络错误重试，4xx 不重试",
       "result": "PASS",
-      "evidence": "tests/test_data_out.py 17 例：CSV 带 UTF-8 BOM 与列顺序、JSONL 一行一条、SQLite 同批次幂等/跨批次累积/新字段补列/表名列名清洗、webhook 成功与失败、diff_records 增删改与 limit"
+      "evidence": "test_export_webhook_retries_server_errors（500、500、200 → 成功，detail「第 3 次成功」，调用 3 次）；test_export_webhook_does_not_retry_4xx（404 → 调用 1 次）；test_export_webhook_reports_attempt_count_after_giving_up（「（3 次尝试）」）"
     },
     {
-      "criterion": "控制台把任务跑通并把四道门、导出、最近报告落到同一目录",
+      "criterion": "重试参数可配置且有边界校验",
       "result": "PASS",
-      "evidence": "tests/test_ui_tasks.py 14 例：save_task 拒绝坏 id/缺配方、停用状态不被覆盖、tasks 列出 pending、立即运行后 healthy、低条数 degraded、state.json 与报告同目录、6 条 HTTP 路由与 4xx 映射"
+      "evidence": "OutputConfig 新增 webhook_retries（0-10）/ webhook_backoff_s（0-30s）；test_output_retry_bounds 拒绝 11 与 -1；test_output_retry_roundtrip 保留 5 / 2.0；旧任务缺字段时用默认 3 / 0.5"
     },
     {
-      "criterion": "ack-daemon --once 按真实结果返回退出码",
+      "criterion": "全量测试与静态检查通过，P2 无回归",
       "result": "PASS",
-      "evidence": "零网络临时工作区：min_count=1 时输出 `[DONE] demo: done，health=healthy`、`[OK] 本轮结束`、exit=0；min_count=10 时输出告警文案（上次正常 / 本次 2 条 / 判定原因 2 条 < 要求 10 条）、`[FAIL] 本轮存在失败任务`、exit=1"
-    },
-    {
-      "criterion": "/tasks 页面在真实浏览器里能运行任务并展示四道门",
-      "result": "PASS",
-      "evidence": "headless Chrome + 真实 ack-ui：行渲染、调度条「调度中 / 每 2s 扫描 / 接下来 demo」、点运行后状态灯「正常」、详情 4 行门（G1 通过、G2 通过 2 条、G3 跳过、G4 通过）、导出 csv OK、控制台 0 error、截图 .prctl/artifacts/local/tasks-page.png"
-    },
-    {
-      "criterion": "全量测试与静态检查通过，既有功能无回归",
-      "result": "PASS",
-      "evidence": "pytest → 884 passed, 2 skipped；coverage TOTAL 11875 / 3202 / 73%；ruff check . → All checks passed；mypy src → 74 source files 0 errors；0.16.0 的 745 例全部保留通过"
-    },
-    {
-      "criterion": "数据出口不能写出 runs/<task>/ 目录",
-      "result": "PASS",
-      "evidence": "test_export_records_blocks_path_escape：outputs.dir=../escape 返回 ok=false + 「越界」，且父目录没有生成 escape 目录；_resolve_inside 在 resolve 后做 relative_to"
+      "evidence": "pytest → 898 passed, 2 skipped；coverage TOTAL 11951 / 3188 / 73%；ruff All checks passed；mypy 74 files 0 errors；P2 的 884 例全部保留通过"
     }
   ],
   "commands": [
     {
       "command": "python -m pytest tests -q --cov=anti_crawl_kit --cov-report=term",
-      "output": "884 passed, 2 skipped in 23.98s；TOTAL 11875 3202 73%"
+      "output": "898 passed, 2 skipped in 25.83s；TOTAL 11951 3188 73%"
     },
     {
       "command": "python -m ruff check .",
@@ -67,62 +52,53 @@
       "output": "Success: no issues found in 74 source files"
     },
     {
-      "command": "python -m anti_crawl_kit.tools.daemon_cli --tasks ... --recipes ... --runs ... --once --timeout 60",
-      "output": "ok 场景：1 个任务排期就绪 / [RUN] demo: running / [DONE] demo: done，health=healthy / [OK] 本轮结束 / exit=0；bad 场景：health=degraded + 完整告警文案 / [FAIL] 本轮存在失败任务 / exit=1"
+      "command": "python C:\\Windows\\Temp\\opencode\\ui_smoke_diff.py",
+      "output": "汇总 ['1','1','1'] / 范围 12-01 09:00 → 12-02 09:00 主键 id / 变化表 1 price 10 12 / 下拉 2 / 控制台错误 0 / RESULT: PASS"
     },
     {
-      "command": "python C:\\Windows\\Temp\\opencode\\ui_smoke_tasks.py",
-      "output": "行渲染 OK / 调度中 每 2s / 运行后「正常」/ 四道门 4 行 / 导出 csv OK 1 列 / 落盘 5 个文件 / 控制台错误 0 / RESULT: PASS"
+      "command": "python -m pytest tests/test_data_out.py tests/test_ui_tasks.py -q",
+      "output": "data_out 24 例 + ui_tasks 19 例全部通过（含重试三例与 diff 五例）"
     }
   ],
   "run_evidence": {
-    "start_command": "python -m anti_crawl_kit.ui --port 8767 --recipes <tmp>/recipes --tasks <tmp>/tasks --runs <tmp>/runs --tick 2",
+    "start_command": "python -m anti_crawl_kit.ui --port 8768 --recipes <tmp>/recipes --tasks <tmp>/tasks --runs <tmp>/runs",
     "screenshots": [
-      ".prctl/artifacts/local/tasks-page.png"
+      ".prctl/artifacts/local/diff-page.png"
     ],
     "logs": [
-      "行渲染: 示例任务 | demo · demo.yaml | 未运行 — 0 — 12-01 20:34 运行 停用",
-      "调度条: 调度中 | 每 2s 扫描 | 接下来：demo · 12-01 20:34",
-      "运行后: 正常 | 12-01 18:34 | 2 | —",
-      "四道门: G1 通过 0.0s / G2 通过 2 条（要求 ≥ 1）/ G3 跳过（无基线）/ G4 通过",
-      "数据出口: csv OK 1 列",
-      "落盘: 20261201-183406.html, .json, latest.html, latest.json, state.json",
-      "ack-daemon --once: ok exit=0；低于 min_count exit=1"
+      "汇总: ['1', '1', '1']",
+      "对比范围: 对比 12-01 09:00（2 条） → 12-02 09:00（2 条），主键 id",
+      "变化表: 记录 字段 之前 之后 | 1 price 10 12",
+      "下拉选项: 2",
+      "控制台错误: 0"
     ]
   },
   "impact": {
     "affected_modules": [
-      "src/anti_crawl_kit/tasks.py（新增：任务模型、校验、YAML 读写、列收集）",
-      "src/anti_crawl_kit/task_guard.py（新增：G1~G4 与 GuardReport）",
-      "src/anti_crawl_kit/alerts.py（新增：告警状态机、文案、通道、state.json）",
-      "src/anti_crawl_kit/scheduler.py（新增：cron/interval/daily/weekly、补跑、tick）",
-      "src/anti_crawl_kit/data_out.py（新增：CSV/JSONL/SQLite/Webhook 与字段级 diff）",
-      "src/anti_crawl_kit/tools/daemon_cli.py（新增：ack-daemon，含 --once）",
-      "src/anti_crawl_kit/ui.py（任务接线、6 个路由、settled、wait_jobs、任务报告目录）",
-      "src/anti_crawl_kit/ui_assets.py（TASKS_HTML + 三个页面互链）",
-      "src/anti_crawl_kit/runs.py（AUTO_SKIP_STEMS 增加 state）",
-      "src/anti_crawl_kit/tools/ack_cli.py（ack daemon 子命令）",
-      "pyproject.toml（ack-daemon 入口）",
-      "tests/test_tasks.py、test_task_guard.py、test_alerts.py、test_scheduler.py、test_data_out.py、test_ui_tasks.py（新增 138 例）",
-      "README.md、CHANGELOG.md、docs/29、docs/product/01、docs/product/03（说明与实现记录）"
+      "src/anti_crawl_kit/data_out.py（records_from_report；export_webhook 增加 retries/backoff 与 4xx 快速失败）",
+      "src/anti_crawl_kit/tasks.py（OutputConfig 新增 webhook_retries / webhook_backoff_s 与校验）",
+      "src/anti_crawl_kit/ui.py（task_diff、_report_files、/diff 页面、GET /api/tasks/<id>/diff、GET 的 ValueError→400）",
+      "src/anti_crawl_kit/ui_assets.py（DIFF_HTML；任务详情加字段级对比入口）",
+      "tests/test_data_out.py、test_tasks.py、test_ui_tasks.py（新增 14 例）",
+      "README.md、CHANGELOG.md、docs/29、docs/product/01、docs/product/04（新增 P3 方案与实现记录）"
     ],
-    "compatibility": "既有 CLI、配方格式、`/api/recipes`、`/api/run`、`/api/jobs/*`、`/runs/` 路径均未改签名。新增的是 `/tasks` 页面、`/api/tasks*`、`/api/scheduler`、`ack-daemon`。行为变化只有一处收紧：`--baseline auto` 跳过 `state.json`（它本来就不是运行报告）。0.16.0 的 745 例全部保留通过。",
-    "risk_notes": "调度器与 UI 同进程，控制台崩溃会停掉调度——长期挂机必须用 ack-daemon，文档已写明两者只能开一个。告警去重依赖 state.json 的原子写；损坏时按「没有历史」处理，宁可多发一次也不静默。SQLite 用「删同批次再插入」保证幂等，没有跨进程事务保护，单进程调度下够用。"
+    "compatibility": "既有接口与配方格式不变。新增 `/diff`、`GET /api/tasks/<id>/diff` 与 OutputConfig 两个可选字段；旧任务文件缺字段时用默认值。Webhook 行为从「一次失败即放弃」变为「5xx/429/网络错误重试 3 次」，4xx 仍是立即失败；这是收紧韧性、不改变成功语义。",
+    "risk_notes": "重试是同步的，最坏会让作业多等约 3.5s 退避 + 多次超时；重试可能重复投递，接收端需按业务主键幂等（文档已写明）。对比依赖报告里的 items，报告被清理后无法回溯。页面样本上限 200，计数全量。"
   },
   "security": {
-    "secrets": "任务文件、state.json、日志都不写 cookie/token；执行事件沿用 redact_mapping。导出文件含抓取数据，落在 runs/<task>/ 内，由用户自己决定是否外发。",
-    "input_validation": "任务 YAML：id 白名单（小写字母数字下划线短横线，≤60）、recipe 必须落在 recipes 目录内、cron 5 段、drop_threshold ∈ [0,1)；导出路径 resolve 后必须留在 runs/<task>/ 内；SQLite 表名/列名清洗并参数化；webhook 只允许 http/https。",
-    "authz": "仍是本机单用户工具，无账号体系；新增任务读写接口复用 P1 的 CSRF 防线（有 body 必须 application/json、Origin 同源），默认只监听 127.0.0.1，非回环监听打印警告。",
-    "dependencies": "零新增运行时依赖：CSV/JSONL/SQLite/urllib 都是标准库，调度与告警也是标准库；YAML 仍走可选 extra config。"
+    "secrets": "对比页面只读 runs/<task>/ 下的报告，报告沿用既有落盘规则；不新增凭据输出。state.json 与导出文件不在页面读取范围（_report_files 跳过 AUTO_SKIP_STEMS）。",
+    "input_validation": "diff 的 before/after 必须是 runs/<task>/ 下真实报告 stem，否则 400；key 只作为 JSON 字段名，不拼 SQL；页面所有值经 esc()。Webhook 重试次数与退避有上下限，避免配置成无限重试。",
+    "authz": "沿用本机单用户模型：默认 127.0.0.1、无账号体系；/diff 只读，不新增写接口。",
+    "dependencies": "零新增依赖：对比、重试、退避全部标准库。"
   },
   "rollback": {
     "flag": "无运行时开关；按版本回退",
     "steps": [
-      "git revert <P2 合并提交>",
-      "pip install anti-crawl-kit==0.16.0（或把依赖固定到 0.16.0）",
-      "删除 tasks/ 下的任务文件（回退后的调度器不认识它们）"
+      "git revert <P3 合并提交>",
+      "pip install anti-crawl-kit==0.16.0（或固定到 0.16.0）",
+      "删除 tasks/*.yaml 里的 webhook_retries / webhook_backoff_s（旧代码会忽略未知字段，不删也不影响）"
     ],
-    "verification": "回退后 python -m pytest -q 应回到 745 passed / 2 skipped；GET /tasks 返回 404；ack-daemon 命令不存在；runs/ 下已有报告与 state.json 不受影响（只是不再更新）",
+    "verification": "回退后 python -m pytest -q 应回到 884 passed / 2 skipped；GET /diff 返回 404；Webhook 退回单次 POST；已有报告与状态文件不受影响",
     "data_reversible": true
   }
 }

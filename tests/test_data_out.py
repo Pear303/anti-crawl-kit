@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import urllib.error
 from pathlib import Path
 
 from anti_crawl_kit.data_out import (
@@ -17,6 +18,7 @@ from anti_crawl_kit.data_out import (
     export_records,
     export_sqlite,
     export_webhook,
+    records_from_report,
 )
 from anti_crawl_kit.tasks import OutputConfig
 
@@ -131,9 +133,66 @@ def test_export_webhook_reports_failure(monkeypatch):
         raise OSError("connection refused")
 
     monkeypatch.setattr("anti_crawl_kit.data_out.urllib.request.urlopen", boom)
-    result = export_webhook(ROWS, "https://example.com/hook", task_id="demo")
+    result = export_webhook(
+        ROWS, "https://example.com/hook", task_id="demo", retries=0
+    )
     assert result.ok is False
     assert "connection refused" in result.detail
+
+
+def test_export_webhook_retries_server_errors(monkeypatch):
+    """5xx 重试，成功后在 detail 里说明是第几次成功。"""
+    calls = []
+
+    def flaky(request, timeout=0):
+        calls.append(1)
+        if len(calls) < 3:
+            raise urllib.error.HTTPError(
+                request.full_url, 500, "boom", {}, None
+            )
+        return FakeResponse()
+
+    monkeypatch.setattr("anti_crawl_kit.data_out.urllib.request.urlopen", flaky)
+    result = export_webhook(
+        ROWS, "https://example.com/hook", task_id="demo", retries=3, backoff=0
+    )
+    assert result.ok is True
+    assert len(calls) == 3
+    assert "第 3 次成功" in result.detail
+
+
+def test_export_webhook_does_not_retry_4xx(monkeypatch):
+    calls = []
+
+    def reject(request, timeout=0):
+        calls.append(1)
+        raise urllib.error.HTTPError(
+            request.full_url, 404, "not found", {}, None
+        )
+
+    monkeypatch.setattr("anti_crawl_kit.data_out.urllib.request.urlopen", reject)
+    result = export_webhook(
+        ROWS, "https://example.com/hook", task_id="demo", retries=3, backoff=0
+    )
+    assert result.ok is False
+    assert result.detail == "HTTP 404"
+    assert len(calls) == 1
+
+
+def test_export_webhook_reports_attempt_count_after_giving_up(monkeypatch):
+    calls = []
+
+    def down(request, timeout=0):
+        calls.append(1)
+        raise OSError("down")
+
+    monkeypatch.setattr("anti_crawl_kit.data_out.urllib.request.urlopen", down)
+    result = export_webhook(
+        ROWS, "https://example.com/hook", task_id="demo", retries=2, backoff=0
+    )
+    assert result.ok is False
+    assert "（3 次尝试）" in result.detail
+    assert len(calls) == 3
 
 
 # ── export_records ──────────────────────────────────
@@ -196,3 +255,28 @@ def test_diff_records_ignores_identical_input():
     rows = [{"id": "1", "name": "a"}]
     result = diff_records(rows, rows)
     assert (result["added"], result["removed"], result["changed"]) == (0, 0, 0)
+
+
+# ── records_from_report ─────────────────────────────
+def test_records_from_report_reads_step_output():
+    report = {
+        "status": "done",
+        "steps": [
+            {"id": "fetch", "output": {"text": "<html>", "count": 0}},
+            {"id": "extract", "output": {"count": 2, "items": [{"id": "1"}, {"id": "2"}]}},
+        ],
+    }
+    assert records_from_report(report) == [{"id": "1"}, {"id": "2"}]
+
+
+def test_records_from_report_falls_back_to_top_level_items():
+    assert records_from_report({"items": [{"id": "1"}]}) == [{"id": "1"}]
+
+
+def test_records_from_report_ignores_broken_entries():
+    report = {"steps": [{"output": {"items": [{"id": "1"}, "x", None]}}]}
+    assert records_from_report(report) == [{"id": "1"}]
+
+
+def test_records_from_report_empty_when_missing():
+    assert records_from_report({"status": "done"}) == []

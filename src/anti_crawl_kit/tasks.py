@@ -192,6 +192,8 @@ class OutputConfig:
     sqlite: str = "exports/data.db"
     webhook: str = ""
     key: str = "id"                  # 字段级 diff 的主键字段
+    webhook_retries: int = 3         # 只对网络错误 / 5xx / 429 重试
+    webhook_backoff_s: float = 0.5   # 指数退避的基数
 
     def validate(self) -> list[str]:
         issues: list[str] = []
@@ -202,6 +204,10 @@ class OutputConfig:
             issues.append("outputs.formats 含 webhook 时必须配置 outputs.webhook")
         if self.webhook and urlparse(self.webhook).scheme not in ("http", "https"):
             issues.append("outputs.webhook 只支持 http/https")
+        if not 0 <= int(self.webhook_retries) <= 10:
+            issues.append("outputs.webhook_retries 需要在 0-10 之间")
+        if not 0 <= float(self.webhook_backoff_s) <= 30:
+            issues.append("outputs.webhook_backoff_s 需要在 0-30 秒之间")
         return issues
 
     def to_dict(self) -> dict[str, Any]:
@@ -211,6 +217,8 @@ class OutputConfig:
             "sqlite": self.sqlite,
             "webhook": self.webhook,
             "key": self.key,
+            "webhook_retries": int(self.webhook_retries),
+            "webhook_backoff_s": float(self.webhook_backoff_s),
         }
 
     @classmethod
@@ -225,6 +233,8 @@ class OutputConfig:
             sqlite=_clean_text(raw.get("sqlite") or "exports/data.db", 200),
             webhook=_clean_text(raw.get("webhook"), 500),
             key=_clean_text(raw.get("key") or "id", 40),
+            webhook_retries=int(raw.get("webhook_retries", 3) or 0),
+            webhook_backoff_s=float(raw.get("webhook_backoff_s", 0.5) or 0),
         )
 
 

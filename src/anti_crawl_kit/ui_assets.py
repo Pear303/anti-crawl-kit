@@ -1374,7 +1374,9 @@ async function loadDetail(id) {
       '<h3>任务详情</h3>' +
       '<div class="meta">配方 <span class="mono">' + esc(task.recipe) + '</span> · 节奏 ' +
         esc(scheduleText(task.schedule)) + ' · 告警 ' +
-        esc((task.alerts && task.alerts.channels || []).join(' / ') || 'console') + '</div>' +
+        esc((task.alerts && task.alerts.channels || []).join(' / ') || 'console') +
+        ' · <a class="link" href="/diff?task=' + encodeURIComponent(id) +
+        '">字段级对比</a></div>' +
       (state.last_error ? '<p class="bad">判定原因：' + esc(state.last_error) + '</p>' : '') +
       '<table class="gates"><thead><tr><th>门</th><th>名称</th><th>结果</th><th>说明</th></tr></thead>' +
       '<tbody>' + (gates || '<tr><td colspan="4" class="meta">还没有运行记录</td></tr>') +
@@ -1434,6 +1436,332 @@ $('rows').addEventListener('click', function (event) {
 
 load();
 setInterval(load, 10000);
+</script>
+</body>
+</html>
+"""
+
+
+DIFF_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ack-ui · 字段级对比</title>
+<style>
+:root {
+  --bg: #f5f6f8; --panel: #fff; --text: #1f2328; --muted: #656d76;
+  --line: #e3e6ea; --ok: #1a7f37; --warn: #9a6700; --fail: #cf222e;
+  --info: #0969da; --radius: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1216; --panel: #171b21; --text: #e6edf3; --muted: #9aa4b2;
+    --line: #2a313a; --ok: #4ac26b; --warn: #d29922; --fail: #ff7b72;
+    --info: #6cb6ff;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC",
+        "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.top {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 22px; border-bottom: 1px solid var(--line); background: var(--panel);
+}
+.brand { font-weight: 650; letter-spacing: 0.01em; }
+.tag {
+  font-family: ui-monospace, Consolas, monospace; font-size: 11px;
+  color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
+  padding: 1px 8px; margin-left: 6px;
+}
+.headlink { margin-left: 12px; font-size: 12px; color: var(--info); text-decoration: none; }
+.status { font-size: 12px; color: var(--muted); }
+.status.busy { color: var(--warn); }
+.status.ok { color: var(--ok); }
+.status.bad { color: var(--fail); }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 26px 24px 60px; }
+h1 { font-size: 22px; margin: 0 0 6px; font-weight: 650; }
+.desc { color: var(--muted); margin: 0 0 16px; }
+.toolbar {
+  display: flex; gap: 12px; flex-wrap: wrap; align-items: center;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel); font-size: 12px; margin-bottom: 14px;
+}
+.toolbar label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+.toolbar select, .toolbar input {
+  padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg); color: var(--text); font: inherit; font-size: 12px;
+}
+.toolbar button {
+  padding: 5px 14px; border-radius: 6px; border: 1px solid var(--text);
+  background: var(--text); color: var(--bg); font: inherit; font-weight: 600;
+  cursor: pointer;
+}
+.range { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
+.summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
+.summary .card { margin: 0; }
+.num { font-size: 26px; font-weight: 650; line-height: 1.2; }
+.num.added { color: var(--info); }
+.num.removed { color: var(--fail); }
+.num.changed { color: var(--warn); }
+.card {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 16px 18px; margin-bottom: 14px;
+}
+.card h3 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 500; }
+table { width: 100%; border-collapse: collapse; border: 1px solid var(--line); }
+th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--line); font-size: 12px; vertical-align: top; }
+th { color: var(--muted); font-weight: 500; }
+.mono { font-family: ui-monospace, Consolas, monospace; }
+.before { color: var(--muted); text-decoration: line-through; }
+.after { color: var(--ok); }
+.meta { color: var(--muted); font-size: 11px; font-weight: 400; }
+.scroll { overflow-x: auto; }
+.empty { text-align: center; color: var(--muted); padding: 40px 0; }
+@media (max-width: 720px) {
+  .wrap { padding: 20px 14px 40px; }
+  .summary { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">anti-crawl-kit <span class="tag">数据对比</span>
+    <a class="headlink" href="/">配方</a>
+    <a class="headlink" href="/tasks">任务</a>
+    <a class="headlink" href="/wizard">建任务</a>
+  </div>
+  <div class="status" id="status">就绪</div>
+</header>
+<main class="wrap">
+  <h1>字段级对比</h1>
+  <p class="desc">同一个任务两次抓取之间：哪些记录新增、删除、哪些字段变了。
+    主键默认取任务的 outputs.key；没有主键时按记录序号对齐。</p>
+
+  <div class="toolbar">
+    <label>任务 <select id="task"></select></label>
+    <label>之前 <select id="before"></select></label>
+    <label>之后 <select id="after"></select></label>
+    <label>主键 <input id="key" size="8" placeholder="id"></label>
+    <button id="go">对比</button>
+  </div>
+  <div class="range" id="range"></div>
+  <div class="summary" id="summary"></div>
+
+  <section class="card" id="changed-box" hidden>
+    <h3>字段变化 <span class="meta" id="changed-count"></span></h3>
+    <div class="scroll"><table id="changed"></table></div>
+  </section>
+  <section class="card" id="added-box" hidden>
+    <h3>新增记录 <span class="meta" id="added-count"></span></h3>
+    <div class="scroll"><table id="added"></table></div>
+  </section>
+  <section class="card" id="removed-box" hidden>
+    <h3>删除记录 <span class="meta" id="removed-count"></span></h3>
+    <div class="scroll"><table id="removed"></table></div>
+  </section>
+  <div class="empty" id="empty" hidden>两次运行没有差异</div>
+</main>
+<script>
+function $(id) { return document.getElementById(id); }
+
+function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function setStatus(text, cls) {
+  const el = $('status');
+  el.textContent = text || '';
+  el.className = 'status' + (cls ? ' ' + cls : '');
+}
+
+async function api(path) {
+  const res = await fetch(path);
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); } catch (e) { data = { error: text }; }
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+function cell(value) {
+  if (value == null) return '';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
+
+function fmtStem(stem) {
+  const text = String(stem || '');
+  if (/^\d{8}-\d{6}$/.test(text)) {
+    return text.slice(4, 6) + '-' + text.slice(6, 8) + ' ' +
+      text.slice(9, 11) + ':' + text.slice(11, 13);
+  }
+  return text;
+}
+
+let currentTask = '';
+let current = null;
+
+function columnsOf(rows) {
+  const columns = [];
+  (rows || []).forEach(function (row) {
+    Object.keys(row || {}).forEach(function (name) {
+      if (columns.indexOf(name) < 0) columns.push(name);
+    });
+  });
+  return columns.slice(0, 12);
+}
+
+function summaryCard(label, value, cls) {
+  return '<div class="card"><h3>' + esc(label) + '</h3><div class="num ' + cls +
+    '">' + esc(Number(value) || 0) + '</div></div>';
+}
+
+function renderChanged(rows) {
+  const box = $('changed-box');
+  box.hidden = !rows.length;
+  $('changed-count').textContent = rows.length ? '（前 ' + rows.length + ' 条记录）' : '';
+  if (!rows.length) { $('changed').innerHTML = ''; return; }
+  const body = [];
+  rows.forEach(function (item) {
+    const fields = item.fields || {};
+    Object.keys(fields).forEach(function (name) {
+      const change = fields[name] || {};
+      body.push('<tr><td class="mono">' + esc(item.key) + '</td>' +
+        '<td>' + esc(name) + '</td>' +
+        '<td class="before">' + esc(cell(change.before)) + '</td>' +
+        '<td class="after">' + esc(cell(change.after)) + '</td></tr>');
+    });
+  });
+  $('changed').innerHTML =
+    '<thead><tr><th>记录</th><th>字段</th><th>之前</th><th>之后</th></tr></thead>' +
+    '<tbody>' + body.join('') + '</tbody>';
+}
+
+function renderRecords(prefix, rows) {
+  const box = $(prefix + '-box');
+  box.hidden = !rows.length;
+  $(prefix + '-count').textContent = rows.length ? '（前 ' + rows.length + ' 条）' : '';
+  if (!rows.length) { $(prefix).innerHTML = ''; return; }
+  const columns = columnsOf(rows);
+  const head = columns.map(function (name) { return '<th>' + esc(name) + '</th>'; }).join('');
+  const body = rows.map(function (row) {
+    return '<tr>' + columns.map(function (name) {
+      return '<td>' + esc(cell((row || {})[name])) + '</td>';
+    }).join('') + '</tr>';
+  }).join('');
+  $(prefix).innerHTML = '<thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody>';
+}
+
+function render(data) {
+  current = data;
+  $('range').textContent = '对比 ' + fmtStem(data.before.stem) + '（' +
+    data.before.count + ' 条） → ' + fmtStem(data.after.stem) + '（' +
+    data.after.count + ' 条），主键 ' + data.key;
+  $('summary').innerHTML =
+    summaryCard('新增', data.added, 'added') +
+    summaryCard('删除', data.removed, 'removed') +
+    summaryCard('字段变化', data.changed, 'changed');
+  renderChanged((data.items && data.items.changed) || []);
+  renderRecords('added', (data.items && data.items.added) || []);
+  renderRecords('removed', (data.items && data.items.removed) || []);
+  $('empty').hidden = !!(data.added || data.removed || data.changed);
+}
+
+function renderEmpty(message) {
+  $('range').textContent = message || '';
+  $('summary').innerHTML = '';
+  ['changed-box', 'added-box', 'removed-box'].forEach(function (id) { $(id).hidden = true; });
+  $('empty').hidden = true;
+}
+
+function fillRuns(data, keepBefore, keepAfter) {
+  const options = (data.runs || []).map(function (run) {
+    return '<option value="' + esc(run.stem) + '">' + esc(fmtStem(run.stem)) +
+      ' · ' + esc(Number(run.count) || 0) + ' 条</option>';
+  }).join('');
+  $('before').innerHTML = options;
+  $('after').innerHTML = options;
+  $('before').value = keepBefore || data.before.stem;
+  $('after').value = keepAfter || data.after.stem;
+  $('key').value = data.key || 'id';
+}
+
+async function loadTasks() {
+  const rows = await api('/api/tasks');
+  const valid = (rows || []).filter(function (row) { return row.id; });
+  $('task').innerHTML = valid.length
+    ? valid.map(function (row) {
+        return '<option value="' + esc(row.id) + '">' + esc(row.title || row.id) + '</option>';
+      }).join('')
+    : '<option value="">（还没有任务）</option>';
+  const known = valid.some(function (row) { return row.id === currentTask; });
+  if (!known) currentTask = $('task').value || '';
+  $('task').value = currentTask;
+}
+
+async function refresh() {
+  if (!currentTask) {
+    renderEmpty('还没有任务，先去任务页建一个');
+    setStatus('没有可对比的任务', 'warn');
+    return;
+  }
+  const params = new URLSearchParams();
+  const before = $('before').value;
+  const after = $('after').value;
+  const key = $('key').value.trim();
+  if (before) params.set('before', before);
+  if (after) params.set('after', after);
+  if (key) params.set('key', key);
+  setStatus('对比中…', 'busy');
+  try {
+    const data = await api('/api/tasks/' + encodeURIComponent(currentTask) +
+      '/diff?' + params.toString());
+    fillRuns(data, before, after);
+    render(data);
+    setStatus('已对比 ' + fmtStem(data.before.stem) + ' → ' + fmtStem(data.after.stem), 'ok');
+  } catch (e) {
+    renderEmpty(e.message);
+    setStatus(e.message, 'bad');
+  }
+}
+
+function selectTask(taskId) {
+  currentTask = taskId;
+  const params = new URLSearchParams(location.search);
+  if (taskId) params.set('task', taskId); else params.delete('task');
+  history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params.toString() : ''));
+  $('before').innerHTML = '';
+  $('after').innerHTML = '';
+  refresh();
+}
+
+$('task').addEventListener('change', function () { selectTask($('task').value); });
+$('before').addEventListener('change', refresh);
+$('after').addEventListener('change', refresh);
+$('go').addEventListener('click', refresh);
+$('key').addEventListener('keydown', function (event) {
+  if (event.key === 'Enter') refresh();
+});
+
+(async function init() {
+  currentTask = new URLSearchParams(location.search).get('task') || '';
+  try {
+    await loadTasks();
+    if (currentTask) {
+      await refresh();
+    } else {
+      renderEmpty('还没有任务，先去任务页建一个');
+    }
+  } catch (e) {
+    setStatus(e.message, 'bad');
+  }
+})();
 </script>
 </body>
 </html>

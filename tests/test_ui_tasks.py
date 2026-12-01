@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -172,6 +173,88 @@ def test_task_state_returns_recent_runs(service: UiService):
     assert job_id
 
 
+# ── 字段级 diff ─────────────────────────────────────
+def _write_report(service: UiService, stem: str, items: list[dict], mtime: float) -> None:
+    folder = service.runs_dir / "demo"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{stem}.json"
+    path.write_text(
+        json.dumps(
+            {
+                "status": "done",
+                "steps": [
+                    {"id": "extract", "output": {"count": len(items), "items": items}}
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    os.utime(path, (mtime, mtime))
+
+
+def test_task_diff_defaults_to_latest_two(service: UiService):
+    _save(service)
+    _write_report(
+        service,
+        "20261201-090000",
+        [{"id": "1", "name": "A"}, {"id": "2", "name": "B"}],
+        1000,
+    )
+    _write_report(
+        service,
+        "20261202-090000",
+        [{"id": "1", "name": "A2"}, {"id": "3", "name": "C"}],
+        2000,
+    )
+    data = service.task_diff("demo")
+    assert data["before"] == {"stem": "20261201-090000", "count": 2}
+    assert data["after"] == {"stem": "20261202-090000", "count": 2}
+    assert (data["added"], data["removed"], data["changed"]) == (1, 1, 1)
+    assert data["items"]["changed"][0]["fields"]["name"] == {
+        "before": "A",
+        "after": "A2",
+    }
+    assert [run["stem"] for run in data["runs"]] == [
+        "20261202-090000",
+        "20261201-090000",
+    ]
+
+
+def test_task_diff_respects_explicit_runs_and_key(service: UiService):
+    _save(service)
+    _write_report(service, "20261201-090000", [{"name": "A"}, {"name": "B"}], 1000)
+    _write_report(service, "20261202-090000", [{"name": "A"}, {"name": "C"}], 2000)
+    data = service.task_diff(
+        "demo", before="20261201-090000", after="20261202-090000", key="name"
+    )
+    assert data["key"] == "name"
+    assert (data["added"], data["removed"], data["changed"]) == (1, 1, 0)
+
+
+def test_task_diff_rejects_unknown_run(service: UiService):
+    _save(service)
+    _write_report(service, "20261201-090000", [{"id": "1"}], 1000)
+    _write_report(service, "20261202-090000", [{"id": "2"}], 2000)
+    try:
+        service.task_diff("demo", before="nope")
+    except ValueError as exc:
+        assert "找不到这次运行" in str(exc)
+    else:  # pragma: no cover - 失败路径
+        raise AssertionError("应当拒绝不存在的运行")
+
+
+def test_task_diff_requires_two_runs(service: UiService):
+    _save(service)
+    _write_report(service, "20261201-090000", [{"id": "1"}], 1000)
+    try:
+        service.task_diff("demo")
+    except ValueError as exc:
+        assert "至少需要两次运行" in str(exc)
+    else:  # pragma: no cover - 失败路径
+        raise AssertionError("只有一次运行时应拒绝对比")
+
+
 # ── HTTP 路由 ───────────────────────────────────────
 @pytest.fixture()
 def server(service: UiService):
@@ -236,3 +319,26 @@ def test_http_task_errors_map_to_4xx(server):
     assert status == 404
     status, _ = request(server, "GET", "/api/tasks/demo/unknown")
     assert status == 404
+
+
+def request_text(server, path: str):
+    host, port = server.server_address[:2]
+    conn = http.client.HTTPConnection(str(host), int(port), timeout=15)
+    conn.request("GET", path)
+    response = conn.getresponse()
+    raw = response.read()
+    conn.close()
+    return response.status, raw.decode("utf-8", errors="replace")
+
+
+def test_http_task_diff_and_page(server, service: UiService):
+    _save(service)
+    _write_report(service, "20261201-090000", [{"id": "1"}], 1000)
+    _write_report(service, "20261202-090000", [{"id": "2"}], 2000)
+    status, data = request(server, "GET", "/api/tasks/demo/diff")
+    assert status == 200
+    assert data["key"] == "id" and data["added"] == 1
+    status, _ = request(server, "GET", "/api/tasks/demo/diff?before=nope")
+    assert status == 400
+    status, page = request_text(server, "/diff?task=demo")
+    assert status == 200 and "字段级对比" in page

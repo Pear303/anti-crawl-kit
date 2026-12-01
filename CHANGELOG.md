@@ -26,9 +26,16 @@
 - `ack-daemon`：无界面常驻调度，复用同一个 `UiService`；`--once` 扫一遍、等作业跑完并按结果
   返回退出码，适合调试与 CI。`ack daemon` 是等价子命令。
 - `ack-ui` 的 `--tasks` / `--tick` / `--no-scheduler`：内嵌调度器默认开启，关窗口即停。
+- **字段级对比页**：`/diff?task=<id>` 默认对比最近两次运行，可切任意两次、改主键；
+  分「新增 / 删除 / 字段变化」三块，变化表逐字段显示 before → after。
+  接口 `GET /api/tasks/<id>/diff`。
+- **Webhook 重试**：网络错误 / 5xx / 429 按指数退避重试（`webhook_retries`，默认 3 次），
+  4xx 立即放弃；失败结果带尝试次数，不阻塞其它出口。
 
 ### 变更
 
+- `OutputConfig` 新增 `webhook_retries` / `webhook_backoff_s`；旧任务文件缺这两个字段时
+  使用默认值（3 次 / 0.5s）。
 - 任务的运行报告改落 `runs/<task_id>/`，与 `state.json`、导出文件同目录；手动跑的配方仍按
   `recipe_id`。否则基线、任务详情、导出三处会各看各的目录。
 - `AUTO_SKIP_STEMS` 增加 `state`：告警状态不是一次运行，不能被 `--baseline auto` 当成历史报告。

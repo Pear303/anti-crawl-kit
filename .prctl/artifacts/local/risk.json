@@ -17,7 +17,7 @@
       ]
     },
     {
-      "file": ".prctl/artifacts/local/review-2.json",
+      "file": ".prctl/artifacts/local/review-3.json",
       "level": "low",
       "patterns": [
         ".prctl/artifacts/**"
@@ -63,7 +63,7 @@
       ]
     },
     {
-      "file": "docs/product/03-p2-ops-tech-design.md",
+      "file": "docs/product/04-p3-data-out-tech-design.md",
       "level": "low",
       "patterns": [
         "docs/**",
@@ -72,47 +72,12 @@
       ]
     },
     {
-      "file": "pyproject.toml",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/alerts.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
       "file": "src/anti_crawl_kit/data_out.py",
       "level": "medium",
       "patterns": []
     },
     {
-      "file": "src/anti_crawl_kit/runs.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/scheduler.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/task_guard.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
       "file": "src/anti_crawl_kit/tasks.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/tools/ack_cli.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/tools/daemon_cli.py",
       "level": "medium",
       "patterns": []
     },
@@ -127,35 +92,7 @@
       "patterns": []
     },
     {
-      "file": "tests/test_alerts.py",
-      "level": "low",
-      "patterns": [
-        "tests/**"
-      ]
-    },
-    {
       "file": "tests/test_data_out.py",
-      "level": "low",
-      "patterns": [
-        "tests/**"
-      ]
-    },
-    {
-      "file": "tests/test_packaging.py",
-      "level": "low",
-      "patterns": [
-        "tests/**"
-      ]
-    },
-    {
-      "file": "tests/test_scheduler.py",
-      "level": "low",
-      "patterns": [
-        "tests/**"
-      ]
-    },
-    {
-      "file": "tests/test_task_guard.py",
       "level": "low",
       "patterns": [
         "tests/**"

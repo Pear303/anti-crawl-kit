@@ -103,6 +103,28 @@
       "fix": "写接口复用 P1 的 CSRF 防线（有 body 必须 `application/json`，Origin 必须同源），读接口只返回任务元信息与本地报告相对路径；默认只监听 127.0.0.1，非回环监听启动时警告。",
       "status": "accepted",
       "disposition_note": "本机单用户工具，不做账号体系；远程使用要求用户自己加反向代理与认证（README 已写明）。任务接口不返回 cookie、token 或配方内容。"
+    },
+    {
+      "id": "S-011",
+      "severity": "low",
+      "category": "other",
+      "location": "src/anti_crawl_kit/data_out.py:194",
+      "problem": "Webhook 重试可能让对方收到重复批次；没有批次号或幂等键时，接收端会重复入库。",
+      "evidence": "`export_webhook` 在 5xx / 429 / 网络错误时重发同一份 body，payload 只有 task_id、count、items。",
+      "fix": "不引入批次号：加幂等键需要接收端配合，而多数 webhook 接收方按业务主键 upsert。改为在文档里写明「重试可能重复投递，需要严格一次时请按主键幂等」，并把重试限制在 3 次、指数退避。",
+      "status": "accepted",
+      "disposition_note": "重复投递的风险低于「临时 502 直接丢一批数据」；默认 3 次、可配 0 关闭。需要严格一次的场景应在接收端做幂等，库内无法单方面保证。"
+    },
+    {
+      "id": "S-012",
+      "severity": "low",
+      "category": "other",
+      "location": "src/anti_crawl_kit/ui.py:1406",
+      "problem": "`/diff` 会把历史报告里的 items 渲染到页面，抓取内容（可能含个人信息）在本机浏览器上明文展示。",
+      "evidence": "`task_diff` 从 `runs/<task>/*.json` 读 items 并原样返回；页面用 esc() 转义后展示。",
+      "fix": "不新增暴露面：同样的报告本来就能从 `/runs/<task>/*.json` 与 `/runs/*.html` 读到，`/diff` 只是换一种展示。XSS 由 esc() 处理；页面不写文件、不导出。",
+      "status": "accepted",
+      "disposition_note": "本机单用户工具，报告目录本来就是用户自己的数据；如需对敏感字段脱敏，应在抓取配方或落盘阶段处理，而不是在对比页做一次性过滤。"
     }
   ]
 }

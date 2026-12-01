@@ -262,6 +262,7 @@ GET  /api/runs/history?dir=<目录>      历史列表 + 最近两次对比
 GET  /api/tasks                        任务列表（状态灯数据源）
 POST /api/tasks                        创建或更新任务（JSON）
 GET  /api/tasks/<id>/state             四道门 + 最近运行
+GET  /api/tasks/<id>/diff              字段级对比（before/after/key 可选）
 POST /api/tasks/<id>/run               立即运行
 POST /api/tasks/<id>/enable            {"enabled": false}
 GET  /api/scheduler                    调度器状态与接下来 5 个排期
@@ -352,6 +353,8 @@ outputs:
   dir: exports
   sqlite: exports/data.db
   key: id                        # 字段级 diff 的主键
+  webhook_retries: 3             # 只重试网络错误 / 5xx / 429
+  webhook_backoff_s: 0.5         # 指数退避基数
 ```
 
 两种跑法，**只开一个**：
@@ -388,10 +391,20 @@ ack-daemon --once --timeout 120        # 扫一遍、等作业跑完、按结果
 - `csv`：UTF-8 BOM，Excel 双击不乱码；
 - `jsonl`：一行一条，喂下游脚本；
 - `sqlite`：按任务建表，同批次重复导入幂等，新字段自动补列；
-- `webhook`：POST JSON，失败只记一条导出失败，不影响任务本身。
+- `webhook`：POST JSON，网络错误 / 5xx / 429 按指数退避重试（默认 3 次），
+  4xx 立即放弃；失败只记一条导出失败，不影响任务本身。
 
-字段级 diff 用 `data_out.diff_records(before, after, key="id")`，输出新增/删除/字段变化的
-计数与样本，给 P3 的「数据可比」打底。
+**字段级对比**：任务页点「字段级对比」，或直接开
+`http://127.0.0.1:8766/diff?task=<id>`。默认对比最近两次运行，可以切任意两次、
+改主键；页面分「新增 / 删除 / 字段变化」三块，变化表逐字段显示 before → after。
+
+```text
+GET  /diff?task=<id>                          对比页面
+GET  /api/tasks/<id>/diff?before=&after=&key= 对比数据（stem 来自报告文件名）
+```
+
+字段级 diff 的底层是 `data_out.diff_records(before, after, key="id")`，输出新增 / 删除 /
+字段变化的计数与样本，给 P3 的「数据可比」打底。
 
 ## 采集路径的优先级
 

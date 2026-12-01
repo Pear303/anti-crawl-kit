@@ -17,6 +17,7 @@ import csv
 import json
 import re
 import sqlite3
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterable, Mapping, Sequence
@@ -81,6 +82,29 @@ def _cell(value: Any) -> str:
 
 def _records(records: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [dict(item) for item in records if isinstance(item, Mapping)]
+
+
+def records_from_report(data: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """从落盘报告里取记录列表。
+
+    主路径是 ``steps[*].output.items``（``extract_html`` / ``browser_extract``
+    都输出这个键）；顶层 ``items`` 作为兜底，兼容手工构造的报告。
+    """
+    steps = data.get("steps")
+    if isinstance(steps, list):
+        for step in steps:
+            if not isinstance(step, Mapping):
+                continue
+            output = step.get("output")
+            if not isinstance(output, Mapping):
+                continue
+            items = output.get("items")
+            if isinstance(items, list):
+                return [dict(item) for item in items if isinstance(item, Mapping)]
+    items = data.get("items")
+    if isinstance(items, list):
+        return [dict(item) for item in items if isinstance(item, Mapping)]
+    return []
 
 
 def export_csv(
@@ -162,13 +186,25 @@ def export_sqlite(
     return ExportResult("sqlite", True, str(target), len(records), f"表 {table}")
 
 
+def _retryable_status(code: int) -> bool:
+    """5xx 与 429 值得重试；其余 4xx 说明请求本身有问题，重试只会更糟。"""
+    return code >= 500 or code == 429
+
+
 def export_webhook(
     records: list[dict[str, Any]],
     url: str,
     *,
     task_id: str,
     timeout: float = 10.0,
+    retries: int = 3,
+    backoff: float = 0.5,
 ) -> ExportResult:
+    """POST 给外部系统，失败按指数退避重试。
+
+    只重试网络错误、5xx 与 429；4xx（除 429）立刻返回，避免把「地址写错了」
+    变成一次 8 秒的等待。最终失败仍只记一条导出结果，不抛异常。
+    """
     body = json.dumps(
         {"task_id": task_id, "count": len(records), "items": records},
         ensure_ascii=False,
@@ -180,22 +216,31 @@ def export_webhook(
         method="POST",
         headers={
             "Content-Type": "application/json; charset=utf-8",
-            "User-Agent": "anti-crawl-kit/0.16",
+            "User-Agent": "anti-crawl-kit/0.17",
         },
     )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return ExportResult(
-                "webhook",
-                200 <= response.status < 300,
-                url,
-                len(records),
-                f"HTTP {response.status}",
-            )
-    except urllib.error.HTTPError as exc:
-        return ExportResult("webhook", False, url, len(records), f"HTTP {exc.code}")
-    except Exception as exc:
-        return ExportResult("webhook", False, url, len(records), repr(exc)[:160])
+    attempts = max(0, int(retries)) + 1
+    pause = max(0.0, float(backoff))
+    detail = ""
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                if 200 <= response.status < 300:
+                    note = f"HTTP {response.status}"
+                    if attempt > 1:
+                        note += f"（第 {attempt} 次成功）"
+                    return ExportResult("webhook", True, url, len(records), note)
+                detail = f"HTTP {response.status}"
+        except urllib.error.HTTPError as exc:
+            detail = f"HTTP {exc.code}"
+            if not _retryable_status(exc.code):
+                return ExportResult("webhook", False, url, len(records), detail)
+        except Exception as exc:
+            detail = repr(exc)[:160]
+        if attempt < attempts and pause > 0:
+            time.sleep(pause * (2 ** (attempt - 1)))
+    suffix = f"（{attempts} 次尝试）" if attempts > 1 else ""
+    return ExportResult("webhook", False, url, len(records), detail + suffix)
 
 
 def export_records(
@@ -230,7 +275,15 @@ def export_records(
                 target = _resolve_inside(base, config.sqlite)
                 results.append(export_sqlite(items, target, task_id=task_id, batch=batch))
             elif fmt == "webhook":
-                results.append(export_webhook(items, config.webhook, task_id=task_id))
+                results.append(
+                    export_webhook(
+                        items,
+                        config.webhook,
+                        task_id=task_id,
+                        retries=config.webhook_retries,
+                        backoff=config.webhook_backoff_s,
+                    )
+                )
             else:
                 results.append(ExportResult(fmt, False, detail="未知格式"))
         except (OSError, PermissionError, sqlite3.Error) as exc:

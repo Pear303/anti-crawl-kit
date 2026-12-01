@@ -72,7 +72,7 @@ from .alerts import (
     state_path,
 )
 from .console import redact_mapping
-from .data_out import export_records
+from .data_out import diff_records, export_records, records_from_report
 from .recipe import list_recipes, load_recipe, resume_recipe, run_recipe
 from .report import detect_kind, load_json, render_html
 from .report_diff import diff_reports
@@ -81,7 +81,7 @@ from .scheduler import Scheduler, next_run_at
 from .task_guard import compute_baseline, extract_records, run_guards
 from .tasks import Task, TaskError, find_task, load_tasks
 from .tasks import save_task as write_task
-from .ui_assets import INDEX_HTML, TASKS_HTML, WIZARD_HTML
+from .ui_assets import DIFF_HTML, INDEX_HTML, TASKS_HTML, WIZARD_HTML
 
 _FIRST_RUN = object()
 
@@ -542,7 +542,8 @@ class UiService:
             "scheduler": self.scheduler.status(),
         }
 
-    def _recent_task_runs(self, task_id: str, limit: int = 6) -> list[dict[str, Any]]:
+    def _report_files(self, task_id: str) -> list[Path]:
+        """``runs/<task>/`` 下的运行报告，新→旧，跳过 latest/state 等保留名。"""
         folder = self.runs_dir / slug(task_id)
         if not folder.is_dir():
             return []
@@ -552,6 +553,59 @@ class UiService:
             if path.is_file() and path.stem.lower() not in AUTO_SKIP_STEMS
         ]
         files.sort(key=lambda path: (path.stat().st_mtime, path.stem), reverse=True)
+        return files
+
+    def task_diff(
+        self,
+        task_id: str,
+        *,
+        before: str = "",
+        after: str = "",
+        key: str = "",
+    ) -> dict[str, Any]:
+        """两次运行之间的字段级 diff。
+
+        ``before`` / ``after`` 是报告文件名（不含后缀）；省略时取最近两份，
+        ``after`` 是较新的那份。``key`` 省略时用任务的 ``outputs.key``。
+        """
+        task = find_task(task_id, self.tasks_dir)
+        files = self._report_files(task.id)
+        if len(files) < 2:
+            raise ValueError("至少需要两次运行才能对比字段变化")
+        by_stem = {path.stem: path for path in files}
+
+        def pick(stem: str, fallback: int) -> Path:
+            if not stem:
+                return files[fallback]
+            path = by_stem.get(stem)
+            if path is None:
+                raise ValueError(f"找不到这次运行：{stem}")
+            return path
+
+        after_path = pick(after, 0)
+        before_path = pick(before, 1)
+        before_records = records_from_report(load_json(before_path))
+        after_records = records_from_report(load_json(after_path))
+        diff_key = (key or task.outputs.key or "id").strip() or "id"
+        diff = diff_records(before_records, after_records, key=diff_key)
+        return {
+            "task_id": task.id,
+            "title": task.title or task.id,
+            "key": diff_key,
+            "before": {"stem": before_path.stem, "count": len(before_records)},
+            "after": {"stem": after_path.stem, "count": len(after_records)},
+            "added": diff["added"],
+            "removed": diff["removed"],
+            "changed": diff["changed"],
+            "items": diff["items"],
+            "runs": [
+                {"stem": path.stem, "count": _report_count(load_json(path))}
+                for path in files[:10]
+            ],
+        }
+
+    def _recent_task_runs(self, task_id: str, limit: int = 6) -> list[dict[str, Any]]:
+        files = self._report_files(task_id)
         rows: list[dict[str, Any]] = []
         for path in files[:limit]:
             try:
@@ -1295,6 +1349,8 @@ def make_handler(service: UiService):
                     self._text(WIZARD_HTML)
                 elif path == "/tasks":
                     self._text(TASKS_HTML)
+                elif path == "/diff":
+                    self._text(DIFF_HTML)
                 elif path.startswith("/api/wizard/"):
                     self._handle_wizard_get(path)
                 elif path == "/api/recipes":
@@ -1308,7 +1364,7 @@ def make_handler(service: UiService):
                 elif path == "/api/tasks":
                     self._json(service.tasks())
                 elif path.startswith("/api/tasks/"):
-                    self._handle_task_get(path)
+                    self._handle_task_get(path, query)
                 elif path == "/api/scheduler":
                     self._json(service.scheduler_status())
                 elif path.startswith("/api/jobs/"):
@@ -1321,6 +1377,8 @@ def make_handler(service: UiService):
                 self._error(404, str(exc))
             except PermissionError as exc:
                 self._error(403, str(exc))
+            except ValueError as exc:
+                self._error(400, str(exc))
             except KeyError as exc:
                 self._error(404, str(exc))
             except Exception as exc:  # pragma: no cover - 兜底
@@ -1337,11 +1395,23 @@ def make_handler(service: UiService):
             else:
                 self._error(404, "not found")
 
-        def _handle_task_get(self, path: str) -> None:
-            """任务的 GET：目前只有 ``/api/tasks/<id>/state`` 一种。"""
+        def _handle_task_get(self, path: str, query: dict[str, list[str]]) -> None:
+            """任务的 GET：``/state`` 与 ``/diff``。"""
             parts = [item for item in path.strip("/").split("/") if item]
-            if len(parts) == 4 and parts[3] == "state":
+            if len(parts) != 4:
+                self._error(404, "not found")
+                return
+            if parts[3] == "state":
                 self._json(service.task_state(parts[2]))
+            elif parts[3] == "diff":
+                self._json(
+                    service.task_diff(
+                        parts[2],
+                        before=(query.get("before") or [""])[0],
+                        after=(query.get("after") or [""])[0],
+                        key=(query.get("key") or [""])[0],
+                    )
+                )
             else:
                 self._error(404, "not found")
 

@@ -110,6 +110,28 @@ def test_output_accepts_https_webhook():
     assert OutputConfig(formats=("webhook",), webhook="https://example.com/hook").validate() == []
 
 
+def test_output_retry_bounds():
+    issues = OutputConfig(
+        webhook="https://example.com/hook",
+        webhook_retries=11,
+        webhook_backoff_s=-1,
+    ).validate()
+    assert any("webhook_retries" in item for item in issues)
+    assert any("webhook_backoff_s" in item for item in issues)
+
+
+def test_output_retry_roundtrip():
+    config = OutputConfig(
+        formats=("webhook",),
+        webhook="https://x",
+        webhook_retries=5,
+        webhook_backoff_s=2.0,
+    )
+    again = OutputConfig.from_dict(config.to_dict())
+    assert again.webhook_retries == 5
+    assert again.webhook_backoff_s == 2.0
+
+
 # ── Task 与整任务校验 ───────────────────────────────
 def test_task_roundtrip_keeps_nested_config(tmp_path: Path):
     task = _task(
