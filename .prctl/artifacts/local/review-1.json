@@ -6,52 +6,74 @@
   "findings": [
     {
       "id": "R-001",
-      "severity": "P2",
-      "category": "impact",
-      "file": "src/anti_crawl_kit/tools/bench.py",
-      "line": 262,
-      "problem": "合并后的 _median 在 _aggregate 三个字段上加 int()，与 origin/main 的实际运行结果并不完全等价：偶数次采样且中位数为 .5 时被截断。",
-      "evidence": "差分：rows[(10,100,1),(11,101,2)] 在 HEAD 得 (10,100,1)、base 得 (10.5,100.5,1.5)；影响面仅 _markdown 表格与终端汇总，results.json 与 _assert_baseline 不受影响。",
-      "disposition": "explained",
-      "disposition_note": "结果符合 BenchResult.elapsed_ms/bytes/items: int 的声明，也与被覆盖前 int 版 _median 的截断语义一致；已在 CHANGELOG 写明「bench 表格从浮点变整数」这一可见变化。"
+      "severity": "P1",
+      "category": "goal",
+      "file": "src/anti_crawl_kit/pick.py",
+      "line": 422,
+      "problem": "`kind.startswith(\"ssr\")` 把 `ssr_state` 也当成 `ssr`，为「数据在全局状态里」的页面生成 `extract_html` 配方，抽 0 条后保存被永久拒绝。",
+      "evidence": "`page_shape.py` 检测到 `__NEXT_DATA__` / `__INITIAL_STATE__` 时返回 `ssr_state`；旧条件 `startswith(\"ssr\")` 命中它，生成 `http_get + extract_html`，而纯 HTML 里没有卡片。",
+      "disposition": "fixed",
+      "disposition_note": "`build_recipe_dict` 改为 `kind == \"ssr\"`，`ssr_state` 一律走 `browser_goto + browser_wait_count + browser_extract`；docstring 说明数据在全局状态里、HTML 没有卡片。新增参数化测试 `test_build_recipe_ssr_state_uses_browser`（ssr_state / spa_shell）。"
     },
     {
       "id": "R-002",
-      "severity": "P2",
+      "severity": "P1",
       "category": "compatibility",
-      "file": "src/anti_crawl_kit/report.py",
-      "line": 160,
-      "problem": "meta.recommendation 的取值从 `x or {}` 改为 isinstance(x, Mapping) 判定：非空的非映射值原先抛 AttributeError，现在静默降级为 {}。",
-      "evidence": "差分：{'meta':{'recommendation':'draft text'}} 在 base 抛 AttributeError，在 HEAD 正常出报告但没有 recommendation 段；合法输入下 30 次比对输出完全一致（Recommendation.to_dict() 恒返回 dict）。",
-      "disposition": "explained",
-      "disposition_note": "与同文件既有的 meta/summary 防御式写法保持一致：报告渲染器不因一条脏数据打不开，优先级高于对非法输入的显式报错。"
+      "file": "src/anti_crawl_kit/ui.py",
+      "line": 382,
+      "problem": "所有 PickSession 共用同一个 profile，而新会话的浏览器在旧会话关闭之前启动；「探测 A → 返回 → 探测 B」时第二个 Chrome 用同一 user-data-dir 必然启动失败。",
+      "evidence": "旧实现 `wizard_probe` 先构造 PickSession（立即 launch），只在溢出 4 个或超时才关闭旧会话；前端 back1 不调 close。",
+      "disposition": "fixed",
+      "disposition_note": "向导按单线流程处理：`wizard_probe` 在 `_probe_lock` 内先清空 `_picks` 并在锁外关闭旧会话，再启动新浏览器；并发探测直接 429。新增 `test_probe_closes_previous_session`。"
     },
     {
       "id": "R-003",
-      "severity": "P2",
+      "severity": "P1",
       "category": "goal",
-      "file": "src/anti_crawl_kit/page.py",
-      "line": 117,
-      "problem": "page.goto/reload 用 cast(Any, wait_until) 关掉了驱动对 Literal 的校验，公共方法传错值不再被 mypy 拦截。",
-      "evidence": "仅还原两处 cast 后 mypy 立刻复现 page.py:117/121 两条 arg-type。",
+      "file": "src/anti_crawl_kit/ui.py",
+      "line": 633,
+      "problem": "保存前的试运行只校验记录条数 `count > 0`，不校验字段覆盖率；`wizard_verify` 的 `ok=false` 没有被任何地方消费，覆盖 4% 的字段照样能落盘。",
+      "evidence": "旧 `wizard_save` 只判 `status == \"done\"` 与 extract 步 `count`；`measure_coverage` 的结果仅作为一次 HTTP 响应返回。",
       "disposition": "fixed",
-      "disposition_note": "已在 59e4568 补运行时白名单：非法 wait_until 在 goto 入口 raise ValueError，不进重试；新增 test_unknown_wait_until_fails_fast_without_retry 断言驱动未被调用。"
+      "disposition_note": "`wizard_save` 落盘前调用 `measure_coverage()`，任一字段 0 命中或覆盖率 < 50% 直接 400；前端 verify 后设 `state.verifyOk`，不合格时保存按钮的点击也会被提前拦住。新增 `test_save_rejects_low_coverage`。"
     },
     {
       "id": "R-004",
       "severity": "P2",
-      "category": "goal",
-      "file": ".github/workflows/ci.yml",
-      "line": 44,
-      "problem": "typecheck 改为阻塞，但该 job 只安装 .[dev]，环境里没有 patchright，浏览器层类型整体退化为 Any。",
-      "evidence": "同一份 HEAD 删掉两处 cast 后：装齐依赖时 mypy 报 2 个 arg-type，--no-site-packages 模拟该 job 时报 0 错误。",
+      "category": "impact",
+      "file": "src/anti_crawl_kit/ui.py",
+      "line": 665,
+      "problem": "向导会话的「空闲超时自动关闭」永远不会触发：过期只在收到请求时检查，而轮询本身每 800ms 刷新 last_used；用户关标签页后再没有请求。",
+      "evidence": "`expired()` 只在 `_require_pick` 与 `_prune_picks_locked` 中评估，后者唯一调用点是 `wizard_probe`；全文件没有定时清扫线程。",
       "disposition": "fixed",
-      "disposition_note": "已在 59e4568 改为 pip install -e \".[all,dev]\"，并用 mypy>=1.11,<3 固定大版本，避免以后升级把 PR 全部打红。"
+      "disposition_note": "`UiService.__init__` 启动 daemon 线程 `ack-wizard-sweeper`，每 30 秒调一次 `_prune_picks_locked()` 并在锁外关闭被摘除的会话；`close()` 通过 `threading.Event` 通知线程退出。13.4 补充说明：不操作时最坏要等一个超时周期才回收。"
+    },
+    {
+      "id": "R-005",
+      "severity": "P2",
+      "category": "compatibility",
+      "file": "src/anti_crawl_kit/pick_overlay.py",
+      "line": 167,
+      "problem": "字段点选把作用域锚定在 `document.querySelector(itemSelector)` 的第一个列表项；首条是置顶/广告、结构不同时，点非首条卡片的字段永远判 0 命中并 400。",
+      "evidence": "`pick.py:316` 用 `count(selector, root=self.item_selector)` 校验；`pick_overlay.py:167` 的 root 也是首条。",
+      "disposition": "fixed",
+      "disposition_note": "`confirm_field` 在首条未命中时回退到全页计数：全页有命中就先接受，覆盖率交给 verify/save 判定，错误也从「单条内没有命中」改成「没有命中任何元素」。新增 `test_confirm_field_falls_back_to_page_wide_hits`。"
+    },
+    {
+      "id": "R-006",
+      "severity": "P2",
+      "category": "compatibility",
+      "file": "src/anti_crawl_kit/recipe.py",
+      "line": 684,
+      "problem": "`_to_record_fields` 直接 pop 掉 `type`，`type: html` 在 `extract_html` 里静默降级成文本；向导预览（innerHTML）与保存后 SSR 配方的实际输出语义不一致。",
+      "evidence": "`PickField.to_spec()` 一定带 `type`，SSR 分支只看选择器不看字段类型；`EXTRACT_JS` 对 html 返回 innerHTML，而 `dom_extract` 只能取文本。",
+      "disposition": "fixed",
+      "disposition_note": "`_dom_extract_compatible` 增加「任一字段 type=html 就返回 False」，这类配方走 `browser_extract`，与预览语义一致。新增 `test_build_recipe_html_field_uses_browser`。"
     }
   ],
   "filtered": {
     "style": 3,
     "redundancy": 2,
-    "other": 1
+    "other": 2
   }
 }

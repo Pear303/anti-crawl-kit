@@ -1,13 +1,34 @@
 """``ack-ui`` —— 本地 Web 控制台。
 
-只做四件事：列配方、填参数、运行、看日志和报告。刻意不做拖拽编辑器、
-选择器点选和账号管理——那些是另一个产品，而且会让这个包变重。
+三块能力：
 
-安全边界：
+- **配方**：列配方、填参数、运行、看实时日志。
+- **报告**：历史回看、最近两次退化对比。
+- **向导**：打开目标页 → 点选列表项和字段 → 预览 → 存成配方（``/wizard``）。
+
+关于点选
+--------
+早期版本在 docstring 里写着「刻意不做选择器点选」，因为当时定位是
+「给 agent 用的库」，点选属于另一个产品。
+
+产品化之后这个判断反转了：**点选恰恰是不会写 YAML 的人唯一能用的入口**。
+而选择器候选生成、命中计数、覆盖率统计这些能力本来就已经在包里
+（``adaptive_selector`` / ``pick``），缺的只是一层人可操作的界面。
+
+安全边界（不变）：
 
 - 默认只监听 ``127.0.0.1``。
 - 配方路径必须落在 ``--recipes`` 目录内，报告只能读 ``--runs`` 目录。
 - 日志经 ``redact_mapping`` 脱敏，避免把 cookie / token 打到页面上。
+- 向导只操作你自己打开的页面，不绕过任何验证墙。
+
+向导额外收紧了三条（``v0.16``）：
+
+- 浏览器 profile 默认放 ``<runs 的同级>/.wizard_profile``，**不在** ``--runs`` 里，
+  避免 ``/runs/`` 静态服务把 cookie 库读出去；``/runs/`` 本身也只放行 html/json。
+- 探测默认拒绝 loopback / 私网 / 链路本地地址，防止被当成内网探针；
+  确实要访问本机页面时加 ``--allow-private``（仅建议在完全可信的环境用）。
+- 写接口要求 ``Content-Type: application/json``，并拒绝跨站 ``Origin``。
 
 用法::
 
@@ -20,8 +41,12 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import ipaddress
 import json
 import queue
+import re
+import socket
 import sys
 import threading
 import uuid
@@ -39,13 +64,92 @@ from .recipe import list_recipes, load_recipe, resume_recipe, run_recipe
 from .report import detect_kind, load_json, render_html
 from .report_diff import diff_reports
 from .runs import AUTO_SKIP_STEMS, persist_run
-from .ui_assets import INDEX_HTML
+from .ui_assets import INDEX_HTML, WIZARD_HTML
 
 _FIRST_RUN = object()
 
 
+class BrowserNotAvailable(RuntimeError):
+    """浏览器依赖缺失或无法启动。HTTP 层转 503，让用户看到安装命令。"""
+
+
+class WizardBusy(RuntimeError):
+    """已有探测在跑。同一个 profile 不能并发启动两个浏览器，直接让前端稍后重试。"""
+
+
 def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _safe_recipe_id(value: str) -> str:
+    """把用户输入收敛成安全的配方 id，顺带防路径穿越。"""
+    text = re.sub(r"[^a-z0-9_-]+", "_", (value or "").strip().lower()).strip("_")
+    if not text:
+        raise ValueError("recipe_id 不能为空，且只能包含字母/数字/下划线/短横线")
+    return text[:60]
+
+
+# 文件名白名单：单段、不以点开头、只允许字母数字和 . _ -，后缀 yaml/yml。
+# 不允许 / \ : 是为了在 Windows 上拦住盘符和 UNC（``//host/share/x.yaml`` 会触发 SMB 连接）。
+_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,59}\.(?:ya?ml)$", re.I)
+
+
+def _safe_filename(value: str, default: str) -> str:
+    """校验配方文件名；只接受当前目录下的单段文件名。
+
+    先补后缀再校验，而不是先拼路径再 ``resolve()``——``resolve()`` 在 Windows 上
+    会解析 UNC 路径，等于在拒绝之前先发起一次 SMB 连接。
+    """
+    text = (value or "").strip() or default
+    if not text.lower().endswith((".yaml", ".yml")):
+        text += ".yaml"
+    if Path(text).name != text or not _FILENAME_RE.match(text):
+        raise ValueError("配方文件名只能是 xxx.yaml（不能带目录、盘符或 UNC）")
+    return text
+
+
+def _is_private_address(host: str, port: int) -> bool:
+    """判断主机是否落在内网/回环/链路本地。解析失败按「无法判定」放行。"""
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+        except ValueError:
+            continue
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
+            return True
+    return False
+
+
+def _check_probe_url(url: str, *, allow_private: bool) -> None:
+    """探测地址校验：只允许 http/https；默认拒绝内网地址。
+
+    向导会用真实浏览器访问这个 URL，所以它天然是一个 SSRF 面。这里挡的是
+    「直接填内网 IP」和「域名解析到内网」，重定向后的最终地址由调用方再查一次。
+    """
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("只支持 http/https 地址")
+    host = parsed.hostname or ""
+    if not host:
+        raise ValueError("地址缺少主机名")
+    if allow_private:
+        return
+    default_port = 443 if parsed.scheme.lower() == "https" else 80
+    if _is_private_address(host, parsed.port or default_port):
+        raise PermissionError(
+            f"拒绝访问内网地址: {host}（确需访问本机页面请启动时加 --allow-private）"
+        )
 
 
 @dataclass
@@ -77,6 +181,9 @@ class UiService:
         headed: bool = False,
         channel: str = "",
         max_jobs: int = 30,
+        wizard_timeout: int = 600,
+        wizard_profile: str = "",
+        allow_private: bool = False,
     ) -> None:
         self.recipes_dir = Path(recipes_dir).resolve()
         self.runs_dir = Path(runs_dir).resolve()
@@ -86,6 +193,25 @@ class UiService:
         self._lock = threading.Lock()
         self._max_jobs = max(1, max_jobs)
         self._http_client: Any = None
+        # 向导会话：点选期间独占浏览器，空闲超时自动关闭
+        self._picks: dict[str, Any] = {}
+        self.wizard_timeout = max(60, int(wizard_timeout))
+        self.allow_private = bool(allow_private)
+        # profile 不能落在 --runs 里：/runs/ 会把目录下的文件原样返回，
+        # 而 Chromium 的 profile 里有 cookie 库。放到 runs 的同级目录。
+        self.wizard_profile = (
+            str(Path(wizard_profile).resolve())
+            if wizard_profile
+            else str(self.runs_dir.parent / (self.runs_dir.name + ".wizard_profile"))
+        )
+        # 同一个 profile 不能并发 launch（Chromium 会抢锁），探测串行化。
+        self._probe_lock = threading.Lock()
+        # 过期会话必须有定时清扫：只靠请求触发的话，用户关掉标签页就永远不清。
+        self._closed = threading.Event()
+        self._sweeper = threading.Thread(
+            target=self._sweep_picks, daemon=True, name="ack-wizard-sweeper"
+        )
+        self._sweeper.start()
 
     # ── 配方 ──────────────────────────────────────────
     def recipes(self) -> list[dict[str, Any]]:
@@ -285,6 +411,328 @@ class UiService:
                 file=sys.stderr,
             )
 
+    # ── 向导（点选建任务）────────────────────────────
+    def wizard_probe(
+        self,
+        url: str,
+        *,
+        headless: bool = False,
+        wait_ms: int = 1500,
+    ) -> dict[str, Any]:
+        """探测入口：先校验地址与并发，再把浏览器流程交给 ``_wizard_probe_locked``。"""
+        target = (url or "").strip()
+        _check_probe_url(target, allow_private=self.allow_private)
+        # 同一个 profile 不能并发 launch，否则 Chromium 抢锁后只剩一条 500
+        if not self._probe_lock.acquire(blocking=False):
+            raise WizardBusy("已有一次探测在进行，请等浏览器窗口出现后再试")
+        try:
+            # 向导是单线流程：新探测开始前先关掉上一次的浏览器。
+            # 同一 profile 上并发 launch 会抢 Chromium 的单实例锁，第二个必然失败。
+            with self._lock:
+                previous = list(self._picks.values())
+                self._picks.clear()
+            for old in previous:
+                old.close()
+            return self._wizard_probe_locked(target, headless=headless, wait_ms=wait_ms)
+        finally:
+            self._probe_lock.release()
+
+    def _wizard_probe_locked(
+        self, target: str, *, headless: bool, wait_ms: int
+    ) -> dict[str, Any]:
+        """打开目标页并做一次结构探测，返回候选列表项。
+
+        这一步会开一个真实浏览器（默认有头），因为后续点选必须在真实 DOM 上做；
+        iframe 嵌入会被站点的 ``X-Frame-Options`` 挡住，截图坐标又会随滚动错位。
+        """
+        from .page_shape import classify_page_shape
+        from .pick import PickError, PickSession
+
+        session = PickSession(
+            headless=headless,
+            channel=self.channel,
+            profile=self.wizard_profile,
+            timeout_s=self.wizard_timeout,
+        )
+        try:
+            info = session.open(target, wait_ms=wait_ms)
+            # 公网 URL 可能 302 到内网，最终地址必须再查一次；不合格就停止，
+            # 不执行 inject / candidates，避免把内网内容读回前端。
+            final_url = str(session.url or target)
+            try:
+                _check_probe_url(final_url, allow_private=self.allow_private)
+            except PermissionError as exc:
+                raise PickError(f"页面重定向到不允许的地址，已停止：{final_url}") from exc
+            session.inject()
+            html = str(info.get("html") or "")
+            shape = classify_page_shape(html, status=200)
+            session.shape = {
+                "kind": shape.kind,
+                "advice": shape.advice,
+                "body_chars": len(html),
+            }
+
+            def _candidates(page: Any) -> Any:
+                from .tools.dom_probe import CANDIDATE_JS
+
+                return page.evaluate(CANDIDATE_JS)
+
+            rows = session.call(_candidates, timeout=60) or []
+            shot = self._wizard_shot(session)
+        except RuntimeError as exc:
+            session.close()
+            message = str(exc)
+            if "patchright" in message.lower() or "playwright" in message.lower():
+                raise BrowserNotAvailable(
+                    "浏览器未安装或无法启动。请运行: pip install 'anti-crawl-kit[browser]'"
+                ) from exc
+            raise
+        except Exception:
+            session.close()
+            raise
+
+        with self._lock:
+            dropped = self._prune_picks_locked()
+            self._picks[session.id] = session
+        for old in dropped:
+            old.close()
+
+        return {
+            "session_id": session.id,
+            "url": session.url,
+            "title": session.title,
+            "shape": session.shape,
+            "item_candidates": [
+                {
+                    "selector": str(row.get("selector") or ""),
+                    "count": int(row.get("count") or 0),
+                    "sample_text": str(row.get("sample") or ""),
+                }
+                for row in rows
+                if isinstance(row, dict) and row.get("selector")
+            ][:15],
+            "shot": shot,
+            "browser_visible": not headless,
+        }
+
+    def _wizard_shot(self, session: Any) -> str:
+        """无头模式给一张截图；有头模式窗口就在眼前，截图没有意义。"""
+        if not session.headless:
+            return ""
+        try:
+
+            def _shot(page: Any) -> bytes:
+                return bytes(page.screenshot(type="jpeg", quality=70))
+
+            data = session.call(_shot, timeout=30)
+            return "data:image/jpeg;base64," + base64.b64encode(data).decode()
+        except Exception:
+            return ""
+
+    def wizard_state(self, sid: str) -> dict[str, Any]:
+        session = self._require_pick(sid)
+        data = session.state()
+        snap = session.snapshot()
+        selection = data.get("selection")
+        data.update(
+            {
+                "item_selector": snap["item_selector"],
+                "fields": snap["fields"],
+                "shape": snap["shape"],
+                "pending": selection if isinstance(selection, dict) else None,
+            }
+        )
+        return data
+
+    def wizard_mode(self, sid: str, mode: str) -> dict[str, Any]:
+        session = self._require_pick(sid)
+        if mode == "field" and not session.item_selector:
+            raise ValueError("请先确认列表项，再进入字段点选")
+        session.set_mode(mode, session.item_selector or None)
+        return {"ok": True, "mode": mode}
+
+    def wizard_confirm(self, sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        from .pick import PickError
+
+        session = self._require_pick(sid)
+        target = str(payload.get("target") or "")
+        selector = str(payload.get("selector") or "")
+        if target == "item":
+            count = session.confirm_item(selector)
+            return {
+                "ok": True,
+                "target": "item",
+                "item_selector": session.item_selector,
+                "item_count": count,
+            }
+        if target != "field":
+            raise PickError("target 只能是 item 或 field")
+        item = session.confirm_field(
+            str(payload.get("name") or ""),
+            selector,
+            type=str(payload.get("type") or "text"),
+            attr=str(payload.get("attr") or ""),
+            multiple=bool(payload.get("multiple")),
+        )
+        return {"ok": True, "target": "field", "field": item.to_dict()}
+
+    def wizard_verify(self, sid: str) -> dict[str, Any]:
+        session = self._require_pick(sid)
+        fields = session.measure_coverage()
+        warnings: list[str] = []
+        ok = True
+        for item in fields:
+            if item.hits <= 0:
+                ok = False
+                warnings.append(f"{item.name}: 单条记录内没有命中")
+            elif item.coverage < 0.5:
+                ok = False
+                warnings.append(
+                    f"{item.name}: 覆盖率 {item.coverage:.0%}，太低，建议换一个选择器"
+                )
+            elif item.coverage < 1.0:
+                warnings.append(
+                    f"{item.name}: 覆盖率 {item.coverage:.0%}，部分记录缺失"
+                )
+        return {
+            "ok": ok,
+            "fields": [item.to_dict() for item in fields],
+            "warnings": warnings,
+        }
+
+    def wizard_preview(self, sid: str, limit: int = 10) -> dict[str, Any]:
+        session = self._require_pick(sid)
+        result = session.extract(limit=max(1, min(int(limit or 10), 100)))
+        rows = result.get("items") or []
+        return {"rows": rows, "total": int(result.get("total") or len(rows))}
+
+    def wizard_save(self, sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """生成配方、试运行、通过后才落盘。
+
+        不允许保存一个没验证过的配方——那等于把这个项目的价值主张
+        （「不让它悄悄坏」）从第一步就违背掉。
+        """
+        from .pick import PickError, build_recipe_yaml
+        from .recipe import Recipe, run_recipe, validate_recipe
+
+        session = self._require_pick(sid)
+        recipe_id = _safe_recipe_id(str(payload.get("recipe_id") or sid))
+        title = str(payload.get("title") or recipe_id).strip() or recipe_id
+        # 覆盖率不达标的字段不允许落盘：能跑出几条但每条都缺字段，
+        # 正是这个项目要防的「悄悄坏」，不能从向导这一步就放进去。
+        coverage = session.measure_coverage()
+        bad = [item for item in coverage if item.hits <= 0 or item.coverage < 0.5]
+        if bad:
+            detail = "、".join(f"{item.name} {item.coverage:.0%}" for item in bad)
+            raise PickError(f"字段覆盖率低于 50%，未保存：{detail}")
+        filename = _safe_filename(
+            str(payload.get("filename") or ""), f"{recipe_id}.yaml"
+        )
+
+        target = (self.recipes_dir / filename).resolve()
+        try:
+            target.relative_to(self.recipes_dir)
+        except ValueError as exc:
+            raise PermissionError("配方路径越界") from exc
+        if target.exists() and not bool(payload.get("overwrite")):
+            raise PickError(f"配方已存在：{target.name}（勾选覆盖后重试）")
+
+        yaml_text = build_recipe_yaml(
+            session, recipe_id, title, shape_kind=str(session.shape.get("kind") or "")
+        )
+        try:
+            import yaml
+
+            data = yaml.safe_load(yaml_text)
+        except ModuleNotFoundError as exc:  # pragma: no cover - 依赖缺失路径
+            raise RuntimeError(
+                "生成配方需要 PyYAML：pip install 'anti-crawl-kit[config]'"
+            ) from exc
+        recipe = Recipe.from_dict(data or {})
+        issues = validate_recipe(recipe)
+        if issues:
+            raise PickError("生成的配方校验失败：" + "；".join(issues))
+
+        def _dry(page: Any) -> dict[str, Any]:
+            http_client = None
+            if any(step.uses.startswith("http_") for step in recipe.steps):
+                http_client = self._client()
+            return dict(
+                run_recipe(
+                    recipe,
+                    inputs={"url": session.url},
+                    page=page,
+                    http_client=http_client,
+                ).to_dict()
+            )
+
+        dry = dict(session.call(_dry, timeout=240))
+        if dry.get("status") != "done":
+            raise PickError(f"试运行失败，未保存：{dry.get('error') or '未知错误'}")
+        extract_step = next(
+            (step for step in dry.get("steps", []) if step.get("id") == "extract"), None
+        )
+        count = int(((extract_step or {}).get("output") or {}).get("count") or 0)
+        if count <= 0:
+            raise PickError("试运行返回 0 条，未保存")
+
+        target.write_text(yaml_text, encoding="utf-8")
+        return {
+            "path": target.relative_to(self.recipes_dir).as_posix(),
+            "yaml": yaml_text,
+            "dry_run": {"ok": True, "count": count},
+        }
+
+    def wizard_close(self, sid: str) -> dict[str, Any]:
+        with self._lock:
+            session = self._picks.pop(sid, None)
+        if session is not None:
+            session.close()
+        return {"ok": True, "closed": bool(session)}
+
+    def _require_pick(self, sid: str) -> Any:
+        with self._lock:
+            session = self._picks.get(sid)
+            if session is None:
+                raise KeyError(f"会话不存在或已关闭: {sid}")
+            if session.expired():
+                self._picks.pop(sid, None)
+                expired = True
+            else:
+                expired = False
+        if expired:
+            session.close()
+            raise KeyError(f"会话已超时关闭: {sid}")
+        return session
+
+    def _prune_picks_locked(self) -> list[Any]:
+        """清理超时和过多的向导会话。调用方必须已持有 self._lock。
+
+        返回被摘掉的会话，由调用方在**释放锁之后**关闭——关闭要 join 浏览器线程，
+        持锁 join 会把其它请求一起卡住。
+        """
+        dropped: list[Any] = []
+        for sid, item in list(self._picks.items()):
+            if item.expired():
+                dropped.append(self._picks.pop(sid))
+        overflow = len(self._picks) - 4
+        if overflow > 0:
+            # dict 保持插入顺序，从头淘汰的就是最早创建的那个
+            for sid in list(self._picks)[:overflow]:
+                dropped.append(self._picks.pop(sid))
+        return dropped
+
+    def _sweep_picks(self) -> None:
+        """每 30 秒清理一次过期会话。daemon 线程，进程退出时自动结束。"""
+        while not self._closed.wait(30):
+            with self._lock:
+                dropped = self._prune_picks_locked()
+            for session in dropped:
+                try:
+                    session.close()
+                except Exception:  # 清理失败不能拖垮控制台
+                    pass
+
     # ── 作业 ──────────────────────────────────────────
     def start(
         self,
@@ -377,9 +825,13 @@ class UiService:
 
     def _client(self) -> Any:
         if self._http_client is None:
-            from .http import AntiRiskHttpClient
+            with self._lock:
+                if self._http_client is None:
+                    from .http import AntiRiskHttpClient
 
-            self._http_client = AntiRiskHttpClient("ui", timeout=30, max_retries=2)
+                    self._http_client = AntiRiskHttpClient(
+                        "ui", timeout=30, max_retries=2
+                    )
         return self._http_client
 
     def _emit(self, job_id: str, event: dict[str, Any]) -> None:
@@ -456,6 +908,15 @@ class UiService:
             self._jobs.pop(job_id, None)
 
     def close(self) -> None:
+        self._closed.set()
+        with self._lock:
+            picks = list(self._picks.values())
+            self._picks.clear()
+        for session in picks:
+            try:
+                session.close()
+            except Exception:  # 关闭失败不能阻止进程退出
+                pass
         client = self._http_client
         if client is not None and hasattr(client, "close"):
             client.close()
@@ -475,12 +936,17 @@ def make_handler(service: UiService):
 
         # ── 响应工具 ──
         def _send(self, body: bytes, status: int, content_type: str) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                # 关标签页、取消轮询都会走到这里，不值得打一屏堆栈
+                pass
 
         def _json(self, data: Any, status: int = 200) -> None:
             body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
@@ -500,6 +966,10 @@ def make_handler(service: UiService):
             try:
                 if path in ("/", "/index.html"):
                     self._text(INDEX_HTML)
+                elif path == "/wizard":
+                    self._text(WIZARD_HTML)
+                elif path.startswith("/api/wizard/"):
+                    self._handle_wizard_get(path)
                 elif path == "/api/recipes":
                     self._json(service.recipes())
                 elif path == "/api/recipes/detail":
@@ -523,6 +993,39 @@ def make_handler(service: UiService):
             except Exception as exc:  # pragma: no cover - 兜底
                 self._error(500, f"{type(exc).__name__}: {exc}")
 
+        def _handle_wizard_get(self, path: str) -> None:
+            """向导的 GET 只有轮询状态一种。"""
+            parts = [item for item in path.strip("/").split("/") if item]
+            if len(parts) < 4:
+                self._error(404, "not found")
+                return
+            if parts[3] == "state":
+                self._json(service.wizard_state(parts[2]))
+            else:
+                self._error(404, "not found")
+
+        def _handle_wizard_post(self, path: str, data: dict[str, Any]) -> None:
+            """向导的动作路由，统一形如 /api/wizard/<sid>/<action>。"""
+            parts = [item for item in path.strip("/").split("/") if item]
+            if len(parts) < 4:
+                self._error(404, "not found")
+                return
+            sid, action = parts[2], parts[3]
+            if action == "mode":
+                self._json(service.wizard_mode(sid, str(data.get("mode") or "off")))
+            elif action == "confirm":
+                self._json(service.wizard_confirm(sid, data))
+            elif action == "verify":
+                self._json(service.wizard_verify(sid))
+            elif action == "preview":
+                self._json(service.wizard_preview(sid, int(data.get("limit") or 10)))
+            elif action == "save":
+                self._json(service.wizard_save(sid, data))
+            elif action == "close":
+                self._json(service.wizard_close(sid))
+            else:
+                self._error(404, "not found")
+
         def _handle_job(self, path: str) -> None:
             parts = [item for item in path.strip("/").split("/") if item]
             job_id = parts[2] if len(parts) > 2 else ""
@@ -536,6 +1039,13 @@ def make_handler(service: UiService):
 
         def _serve_run(self, path: str) -> None:
             rel = unquote(path[len("/runs/"):])
+            # 报告服务不是通用文件服务器：只放行 html/json，且不允许点开头的路径段。
+            # 否则 runs 下的任何东西（例如误放到这里的浏览器 profile）都能被读走。
+            parts = Path(rel).parts
+            if any(part.startswith(".") for part in parts):
+                raise PermissionError("报告路径不允许隐藏目录")
+            if Path(rel).suffix.lower() not in (".html", ".json"):
+                raise FileNotFoundError("只提供 html/json 报告")
             target = (service.runs_dir / rel).resolve()
             try:
                 target.relative_to(service.runs_dir)
@@ -587,12 +1097,42 @@ def make_handler(service: UiService):
             self.wfile.flush()
 
         # ── POST ──
+        def _self_origin(self) -> str:
+            host = (self.headers.get("Host") or "").strip()
+            return f"http://{host}" if host else ""
+
+        def _check_write_request(self, *, has_body: bool) -> bool:
+            """写接口的最小 CSRF 防线：有 body 时必须 JSON，且 Origin 必须同源。
+
+            跨站表单只能发 text/plain 或 urlencoded，发不出 ``application/json``；
+            无 body 的 POST（verify/close）不检查 Content-Type，因为跨站表单
+            至少要发一个字段才有攻击价值。
+            """
+            ctype = (
+                (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            )
+            if has_body and ctype != "application/json":
+                self._error(415, "写接口只接受 application/json")
+                return False
+            origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+            if origin and self._self_origin() and origin != self._self_origin():
+                self._error(403, "拒绝跨站请求")
+                return False
+            return True
+
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
             try:
                 length = int(self.headers.get("Content-Length") or 0)
+                if length > 1_048_576:
+                    self.close_connection = True
+                    self._error(413, "请求体不能超过 1MB")
+                    return
+                # 先读完 body 再拒绝，避免客户端还在写时连接被 RST，响应读不到
                 raw = self.rfile.read(length) if length else b"{}"
+                if not self._check_write_request(has_body=length > 0):
+                    return
                 data = json.loads(raw.decode("utf-8") or "{}")
                 if not isinstance(data, dict):
                     raise ValueError("请求体必须是 JSON 对象")
@@ -603,12 +1143,26 @@ def make_handler(service: UiService):
                         bool(data.get("with_browser")),
                     )
                     self._json({"job_id": job_id})
+                elif path == "/api/wizard/probe":
+                    self._json(
+                        service.wizard_probe(
+                            str(data.get("url") or ""),
+                            headless=bool(data.get("headless")),
+                            wait_ms=int(data.get("wait_ms") or 1500),
+                        )
+                    )
+                elif path.startswith("/api/wizard/"):
+                    self._handle_wizard_post(path, data)
                 elif path.startswith("/api/jobs/") and path.endswith("/resume"):
                     job_id = [item for item in path.strip("/").split("/") if item][2]
                     service.resume(job_id, data.get("value"))
                     self._json({"ok": True})
                 else:
                     self._error(404, "not found")
+            except WizardBusy as exc:
+                self._error(429, str(exc))
+            except BrowserNotAvailable as exc:
+                self._error(503, str(exc))
             except FileNotFoundError as exc:
                 self._error(404, str(exc))
             except PermissionError as exc:
@@ -668,6 +1222,22 @@ def main(argv: list[str] | None = None) -> int:
         help="配方目录（默认 examples/recipes；装成包后回退到内置 recipes）",
     )
     parser.add_argument("--runs", default="runs", help="报告目录（默认 runs）")
+    parser.add_argument(
+        "--wizard-timeout",
+        type=int,
+        default=600,
+        help="向导会话空闲超时秒数（默认 600）",
+    )
+    parser.add_argument(
+        "--wizard-profile",
+        default="",
+        help="向导用的浏览器 profile 目录（默认 <runs 的同级>/.wizard_profile）",
+    )
+    parser.add_argument(
+        "--allow-private",
+        action="store_true",
+        help="允许向导访问回环/内网地址（默认拒绝，防止被当成内网探针）",
+    )
     parser.add_argument("--headed", action="store_true", help="浏览器有头运行")
     parser.add_argument(
         "--channel",
@@ -688,6 +1258,9 @@ def main(argv: list[str] | None = None) -> int:
         args.runs,
         headed=args.headed,
         channel=args.channel,
+        wizard_timeout=args.wizard_timeout,
+        wizard_profile=args.wizard_profile,
+        allow_private=args.allow_private,
     )
     if args.open:
         threading.Timer(

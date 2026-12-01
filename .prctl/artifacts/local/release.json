@@ -1,8 +1,13 @@
 {
   "pr": "local",
   "release_type": "library",
-  "version": "0.15.1",
+  "version": "0.16.0",
   "rollout": [
+    {
+      "stage": "local-wheel-smoke",
+      "percentage": 100,
+      "soak_hours": 0
+    },
     {
       "stage": "github-release",
       "percentage": 100,
@@ -16,15 +21,16 @@
   ],
   "rollback": {
     "steps": [
-      "删除远端 tag：git push --delete origin v0.15.1",
-      "git revert 438d1c1",
-      "重新发布 0.15.0 的 wheel 与 sdist"
+      "删除远端 tag：git push --delete origin v0.16.0",
+      "git revert <本次合并提交>",
+      "重新发布 0.15.1 的 wheel 与 sdist，或把依赖固定到 anti-crawl-kit==0.15.1"
     ],
-    "verification": "在 revert 后的提交上跑 python -m mypy src/anti_crawl_kit（应回到 143 errors）与 python -m pytest -q（应仍是 667 passed）"
+    "verification": "回退后 python -m pytest -q 应回到 671 passed / 2 skipped，GET /wizard 返回 404（该路由随本版本引入），mypy 回到 66 source files 0 errors"
   },
   "monitoring": [
-    "GitHub Actions 的 lint / typecheck / offline / with-deps / coverage / windows 全绿",
-    "issue tracker 里 0.15.1 的安装反馈",
-    "下游 import smoke：python -c \"import anti_crawl_kit; print(anti_crawl_kit.__version__)\""
+    "GitHub Actions 的 lint / typecheck / offline / with-deps / coverage / windows 六个 job 全绿",
+    "ack-ui 启动后 GET /wizard 返回 200，POST /api/wizard/probe 对非法 URL 返回 400、对 127.0.0.1 返回 403、带 --allow-private 时才放行",
+    "冒烟：python -c \"import anti_crawl_kit; print(anti_crawl_kit.__version__)\" 与 ack-ui --help 是否包含 --wizard-timeout 与 --allow-private",
+    "issue tracker 里 0.16.0 的向导反馈（尤其是点选无响应、保存被拒的原因是否清楚）"
   ]
 }

@@ -251,6 +251,56 @@ GET  /api/runs/history?dir=<目录>      历史列表 + 最近两次对比
 
 完整契约和页面约束见 [docs/29](docs/29-可视化报告与本地控制台.md)。
 
+### 可视化建任务（不写 YAML）
+
+浏览器里点几下，就能把「列表页 → 字段」变成一条能长期跑的配方：
+
+```bash
+ack-ui                                       # 然后打开 http://127.0.0.1:8766/wizard
+```
+
+四步：
+
+1. 填目标 URL。向导会开一个真实浏览器窗口，并探测页面形态、给出候选列表项；
+2. 在窗口里点一条记录（也可以直接选探测出的候选），确认列表项；
+3. 在窗口里点字段，填字段名，选「文本 / 属性 / HTML」；
+4. 预览前 10 条、看覆盖率，然后保存。
+
+**保存前一定会试跑一遍**：条数为 0 或试运行失败，都不会落盘。配方形态按页面形态自动决定——SSR 走
+`http_get` + `extract_html`（不开浏览器），SPA 走 `browser_goto` + `browser_extract`，两条路都会
+自动追加 `assert_non_empty` 守卫。SSR 页面如果用了 `>`、属性选择器或伪类（纯 HTML 解析器不认），
+会自动退回浏览器路径，避免「预览 5 条、保存后 0 条」。
+
+向导 API：
+
+```text
+GET  /wizard                            点选页面（四步向导）
+POST /api/wizard/probe                  {"url": "...", "headless": false}
+GET  /api/wizard/<sid>/state            轮询点选状态（800ms）
+POST /api/wizard/<sid>/mode             {"mode": "item | field | off"}
+POST /api/wizard/<sid>/confirm          {"target": "item | field", "selector": "...", ...}
+POST /api/wizard/<sid>/verify           覆盖率检查
+POST /api/wizard/<sid>/preview          {"limit": 10}
+POST /api/wizard/<sid>/save             {"recipe_id": "...", "title": "...", "overwrite": false}
+POST /api/wizard/<sid>/close            关闭浏览器会话
+```
+
+点选发生在真实的有头浏览器里，不是截图：iframe 会被站点的 `X-Frame-Options` 挡掉，截图坐标又会
+随滚动错位。`headless=true` 时改为返回一张截图，方便在无桌面环境里排查。
+
+**保存前会先过一遍覆盖率**：任一字段 0 命中或覆盖率低于 50%，后端直接拒绝落盘，前端在
+「检查覆盖率」返回不合格后也会拦住保存按钮。条数和字段都对了才允许生成 YAML。
+
+向导默认只允许公网地址：`127.0.0.1`、内网段、链路本地地址都会被 403 拒绝。本地调试页面时
+显式加 `--allow-private`；浏览器 profile 默认放在 `<runs 的同级>/.wizard_profile`，不在
+`--runs` 目录里，避免被 `/runs/` 静态服务读到 cookie。
+
+> 向导会按你给的 URL 打开页面，所以 `ack-ui --host 0.0.0.0` 不要暴露到不可信网络——
+> 那等于把「用你的浏览器访问任意地址」开放给局域网。默认只监听 `127.0.0.1`。
+> 写接口只接受 `application/json`，并拒绝跨站 `Origin`。
+
+为什么早期版本说「刻意不做点选」，后来为什么又做了：[docs/product/01-positioning.md](docs/product/01-positioning.md)。
+
 ## 采集路径的优先级
 
 JS 包找接口 > HTTP 直连 > SSR 全局状态 > XHR 拦截 > DOM。
@@ -277,8 +327,8 @@ JS 包找接口 > HTTP 直连 > SSR 全局状态 > XHR 拦截 > DOM。
 ```bash
 python -m ruff check .                              # 含 examples / scripts
 python -m mypy src/anti_crawl_kit                    # 0 错误，阻塞
-python -m pytest -q                                 # 667 passed / 2 skipped
-python -m pytest -q --cov --cov-fail-under=68       # 本地 72%，CI 门槛 68%
+python -m pytest -q                                 # 745 passed / 2 skipped
+python -m pytest -q --cov --cov-fail-under=68       # 本地 71%，CI 门槛 68%
 ```
 
 PR 还要过 `prctl gate`（证据包 / 审核报告 / 安全报告 / 风险审批 / 发布计划）。

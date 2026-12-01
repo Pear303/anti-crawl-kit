@@ -624,3 +624,486 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; text-align: cen
   .filters, .ghost { display: none; }
 }
 """
+
+
+# 新建任务向导：独立页面，和主控制台共用配色但互不干扰。
+# 之所以不做成主页面里的一个面板，是因为向导有独立的四步状态机，
+# 混进主页面会把那里已经很长的渲染逻辑搅乱。
+WIZARD_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ack-ui · 新建任务</title>
+<style>
+:root {
+  --bg:#f5f6f8; --panel:#fff; --text:#1f2328; --muted:#656d76;
+  --line:#e3e6ea; --ok:#1a7f37; --warn:#9a6700; --fail:#cf222e;
+  --info:#0969da; --radius:10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#0f1216; --panel:#171b21; --text:#e6edf3; --muted:#9aa4b2;
+          --line:#2a313a; --ok:#4ac26b; --warn:#d29922; --fail:#ff7b72; --info:#6cb6ff; }
+}
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text);
+  font:14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC",
+       "PingFang SC", "Microsoft YaHei", sans-serif; }
+.top { display:flex; align-items:center; justify-content:space-between;
+  padding:14px 22px; border-bottom:1px solid var(--line); background:var(--panel); }
+.brand { font-weight:650; }
+.tag { font-family:ui-monospace,Consolas,monospace; font-size:11px; color:var(--muted);
+  border:1px solid var(--line); border-radius:999px; padding:1px 8px; margin-left:6px; }
+.status { font-size:12px; color:var(--muted); }
+.status.busy { color:var(--warn); }
+.status.ok { color:var(--ok); }
+.status.bad { color:var(--fail); }
+.steps { display:flex; gap:6px; padding:14px 22px; flex-wrap:wrap;
+  border-bottom:1px solid var(--line); background:var(--panel); }
+.step { font-size:12px; color:var(--muted); padding:4px 12px; border-radius:999px;
+  border:1px solid var(--line); }
+.step.active { background:var(--text); border-color:var(--text); color:var(--bg); font-weight:600; }
+.wrap { max-width:900px; margin:0 auto; padding:26px 22px 70px; }
+.panel h1 { font-size:19px; margin:0 0 6px; font-weight:650; }
+.desc { color:var(--muted); margin:0 0 18px; }
+.row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:14px; }
+input, select { padding:8px 10px; border:1px solid var(--line); border-radius:8px;
+  background:var(--panel); color:var(--text); font:inherit; font-size:13px; }
+input:focus, select:focus { outline:2px solid var(--info); outline-offset:-1px; }
+#url { flex:1; min-width:280px; }
+button { padding:8px 15px; border-radius:8px; border:1px solid var(--text);
+  background:var(--text); color:var(--bg); font:inherit; font-weight:600; cursor:pointer; }
+button:disabled { opacity:.5; cursor:default; }
+button.ghost { background:transparent; color:var(--text); border-color:var(--line); font-weight:500; }
+.cands { display:grid; gap:8px; }
+.cand { display:block; width:100%; text-align:left; padding:11px 13px;
+  border:1px solid var(--line); border-radius:9px; background:var(--panel);
+  color:var(--text); font-weight:400; cursor:pointer; }
+.cand:hover { border-color:var(--info); }
+.cand code { font-family:ui-monospace,Consolas,monospace; font-size:12px; }
+.cand .n { margin-left:8px; font-size:11px; color:var(--info); }
+.cand .sample { display:block; margin-top:4px; font-size:12px; color:var(--muted);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.card { border:1px solid var(--line); border-radius:var(--radius); padding:14px 16px;
+  background:var(--panel); margin-top:14px; }
+.card.ok-card { border-left:3px solid var(--ok); }
+.card.warn-card { border-left:3px solid var(--warn); }
+.k { font-size:11px; color:var(--muted); margin-top:8px; }
+.k:first-child { margin-top:0; }
+.v { font-size:13px; word-break:break-all; }
+code { font-family:ui-monospace,Consolas,monospace; font-size:12px;
+  background:var(--bg); padding:1px 5px; border-radius:4px; }
+.pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:11px;
+  background:var(--bg); border:1px solid var(--line); color:var(--muted); margin-left:6px; }
+.mini { padding:3px 9px; font-size:11px; font-weight:400; margin:2px 2px 0 0;
+  background:var(--bg); color:var(--text); border:1px solid var(--line); }
+table { width:100%; border-collapse:collapse; font-size:12px; margin-top:14px; }
+th, td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line); }
+th { color:var(--muted); font-weight:500; }
+.mono { font-family:ui-monospace,Consolas,monospace; }
+.scroll { overflow-x:auto; }
+.muted { color:var(--muted); }
+.bad { color:var(--fail); }
+pre { background:var(--bg); border:1px solid var(--line); border-radius:8px;
+  padding:12px; overflow:auto; max-height:420px; font-size:12px;
+  font-family:ui-monospace,Consolas,monospace; }
+[hidden] { display:none !important; }
+a.link { color:var(--info); }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">anti-crawl-kit <span class="tag">新建任务</span></div>
+  <div class="status" id="status">就绪</div>
+</header>
+<nav class="steps">
+  <span class="step active" data-n="1">1 输入地址</span>
+  <span class="step" data-n="2">2 确认列表项</span>
+  <span class="step" data-n="3">3 添加字段</span>
+  <span class="step" data-n="4">4 预览保存</span>
+  <a class="link" href="/" style="margin-left:auto;font-size:12px">返回控制台</a>
+</nav>
+<main class="wrap">
+
+<section class="panel" data-step="1">
+  <h1>输入要采集的页面</h1>
+  <p class="desc">
+    会打开一个真实浏览器窗口。点选就在那个窗口里做——iframe 嵌不进来，
+    截图坐标又会随滚动错位，所以只能用真实窗口。
+  </p>
+  <div class="row">
+    <input id="url" placeholder="https://example.com/list" autocomplete="off">
+    <button id="probe">开始探测</button>
+  </div>
+  <div id="probe-result"></div>
+</section>
+
+<section class="panel" data-step="2" hidden>
+  <h1>确认列表项</h1>
+  <p class="desc">
+    列表项是「每一条记录」的外层元素。选错了，后面所有字段都会对不齐。
+    下面是从页面结构里找到的重复块，命中数就是要抓的条数。
+  </p>
+  <div id="cands" class="cands"></div>
+  <div class="row">
+    <button class="ghost" id="pick-item">在浏览器里点选一条</button>
+    <button class="ghost" id="back1">返回</button>
+  </div>
+  <div id="item-pending"></div>
+</section>
+
+<section class="panel" data-step="3" hidden>
+  <h1>添加字段</h1>
+  <p class="desc">
+    现在点选「这一条记录里」的标题、链接、时间等。点完回到本页确认字段名。
+    至少要加一个字段才能预览。
+  </p>
+  <div class="row">
+    <button id="pick-field">在浏览器里点选字段</button>
+    <button class="ghost" id="verify">检查覆盖率</button>
+  </div>
+  <div id="field-pending"></div>
+  <div class="scroll"><table id="fields"></table></div>
+  <div class="row">
+    <button class="ghost" id="back2">上一步</button>
+    <button id="to-preview">预览</button>
+  </div>
+</section>
+
+<section class="panel" data-step="4" hidden>
+  <h1>预览并保存</h1>
+  <p class="desc">
+    保存前会先用这份配方试跑一遍。试跑不通过就不落盘——
+    不允许保存一个没验证过的配方。
+  </p>
+  <div id="preview"></div>
+  <div class="row">
+    <input id="rid" placeholder="recipe_id，如 example_list">
+    <input id="rtitle" placeholder="任务标题">
+    <button id="save">保存配方</button>
+    <button class="ghost" id="back3">上一步</button>
+  </div>
+  <pre id="saved" hidden></pre>
+</section>
+
+</main>
+<script>
+const state = { sid: null, url: '', itemSelector: '', fields: [], pendingAt: 0, verifyOk: null };
+let timer = null;
+
+function $(id) { return document.getElementById(id); }
+
+function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function setStatus(text, cls) {
+  const el = $('status');
+  el.textContent = text || '';
+  el.className = 'status' + (cls ? ' ' + cls : '');
+}
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  };
+  const res = await fetch(path, options);
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); } catch (e) { data = { error: text }; }
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+function show(step) {
+  document.querySelectorAll('[data-step]').forEach(function (el) {
+    el.hidden = el.getAttribute('data-step') !== String(step);
+  });
+  document.querySelectorAll('.step').forEach(function (el) {
+    el.classList.toggle('active', el.getAttribute('data-n') === String(step));
+  });
+}
+
+function guessId(url) {
+  try {
+    const u = new URL(url);
+    const seg = u.pathname.split('/').filter(Boolean).pop() || '';
+    const raw = seg || u.hostname;
+    const clean = raw.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+    return clean || ('task_' + Date.now().toString(36));
+  } catch (e) {
+    return 'task_' + Date.now().toString(36);
+  }
+}
+
+function startPoll() {
+  if (timer) return;
+  timer = setInterval(poll, 800);
+}
+
+function stopPoll() {
+  if (timer) { clearInterval(timer); timer = null; }
+}
+
+async function poll() {
+  if (!state.sid) { stopPoll(); return; }
+  let st;
+  try {
+    st = await api('/api/wizard/' + state.sid + '/state');
+  } catch (e) {
+    stopPoll();
+    return;
+  }
+  if (st.closed) {
+    stopPoll();
+    setStatus('浏览器已关闭，请重新探测', 'bad');
+    return;
+  }
+  if (st.pending && st.pending.at !== state.pendingAt) {
+    state.pendingAt = st.pending.at;
+    if (st.pending.mode === 'item') renderItemPending(st.pending);
+    else renderFieldPending(st.pending);
+    stopPoll();
+    setStatus('已选中，请在本页确认', 'ok');
+  }
+}
+
+function renderCandidates(rows) {
+  if (!rows.length) {
+    $('cands').innerHTML = '<p class="muted">没找到明显的重复结构，请用下面的按钮手动点一条记录。</p>';
+    return;
+  }
+  $('cands').innerHTML = rows.map(function (r) {
+    return '<button class="cand" data-sel="' + esc(r.selector) + '">' +
+      '<code>' + esc(r.selector) + '</code><span class="n">' + r.count + ' 个</span>' +
+      '<span class="sample">' + esc(r.sample_text || '（无文本）') + '</span></button>';
+  }).join('');
+  $('cands').querySelectorAll('.cand').forEach(function (btn) {
+    btn.addEventListener('click', function () { confirmItem(btn.getAttribute('data-sel')); });
+  });
+}
+
+async function confirmItem(selector) {
+  setStatus('确认列表项…', 'busy');
+  try {
+    const data = await api('/api/wizard/' + state.sid + '/confirm',
+      { target: 'item', selector: selector });
+    state.itemSelector = data.item_selector;
+    setStatus('列表项命中 ' + data.item_count + ' 条', 'ok');
+    $('pick-item').textContent = '重新点选列表项';
+    show(3);
+  } catch (e) {
+    setStatus(e.message, 'bad');
+  }
+}
+
+function renderItemPending(p) {
+  const cands = (p.candidates || []).slice(1, 5);
+  $('item-pending').innerHTML =
+    '<div class="card ok-card">' +
+      '<div class="k">已选中</div>' +
+      '<div class="v"><code>' + esc(p.selector) + '</code></div>' +
+      '<div class="k">文本</div>' +
+      '<div class="v">' + esc(p.text || '（空）') + '</div>' +
+      (cands.length ? '<div class="k">其他候选</div><div class="v">' +
+        cands.map(function (c) {
+          return '<button class="mini" data-sel="' + esc(c.selector) + '">' +
+            esc(c.selector) + ' · ' + esc(Number(c.count) || 0) + '</button>';
+        }).join('') + '</div>' : '') +
+      '<div class="row"><button id="ok-item">用这个选择器</button></div>' +
+    '</div>';
+  $('item-pending').querySelectorAll('.mini').forEach(function (b) {
+    b.addEventListener('click', function () { confirmItem(b.getAttribute('data-sel')); });
+  });
+  const ok = $('ok-item');
+  if (ok) ok.addEventListener('click', function () { confirmItem(p.selector); });
+}
+
+function renderFieldPending(p) {
+  const guess = p.href ? 'attr' : 'text';
+  $('field-pending').innerHTML =
+    '<div class="card ok-card">' +
+      '<div class="k">已选中</div>' +
+      '<div class="v"><code>' + esc(p.selector) + '</code>' +
+        '<span class="pill">单条内命中 ' + esc(Number(p.hits_in_item) || 0) + '</span></div>' +
+      '<div class="k">文本</div>' +
+      '<div class="v">' + esc(p.text || '（空）') + '</div>' +
+      '<div class="row">' +
+        '<input id="fname" placeholder="字段名，如 title">' +
+        '<select id="ftype">' +
+          '<option value="text"' + (guess === 'text' ? ' selected' : '') + '>文本</option>' +
+          '<option value="attr"' + (guess === 'attr' ? ' selected' : '') + '>属性</option>' +
+          '<option value="html">HTML</option>' +
+        '</select>' +
+        '<input id="fattr" placeholder="属性名" value="href" style="width:110px">' +
+        '<button id="ok-field">添加字段</button>' +
+      '</div>' +
+    '</div>';
+  const ok = $('ok-field');
+  if (ok) ok.addEventListener('click', async function () {
+    const name = $('fname').value.trim();
+    if (!name) { setStatus('请先填字段名', 'bad'); return; }
+    try {
+      const data = await api('/api/wizard/' + state.sid + '/confirm', {
+        target: 'field',
+        name: name,
+        selector: p.selector,
+        type: $('ftype').value,
+        attr: $('fattr').value.trim()
+      });
+      state.fields = state.fields
+        .filter(function (f) { return f.name !== data.field.name; })
+        .concat([data.field]);
+      renderFields();
+      $('field-pending').innerHTML = '';
+      setStatus('已添加字段 ' + name, 'ok');
+    } catch (e) {
+      setStatus(e.message, 'bad');
+    }
+  });
+}
+
+function renderFields() {
+  if (!state.fields.length) { $('fields').innerHTML = ''; return; }
+  $('fields').innerHTML =
+    '<tr><th>字段</th><th>选择器</th><th>类型</th><th>覆盖率</th></tr>' +
+    state.fields.map(function (f) {
+      const pct = f.coverage ? Math.round(f.coverage * 100) + '%' : '—';
+      return '<tr><td>' + esc(f.name) + '</td>' +
+        '<td class="mono">' + esc(f.selector) + '</td>' +
+        '<td>' + esc(f.type) + (f.type === 'attr' ? ' @' + esc(f.attr) : '') + '</td>' +
+        '<td>' + pct + '</td></tr>';
+    }).join('');
+}
+
+$('probe').addEventListener('click', async function () {
+  const url = $('url').value.trim();
+  if (!url) { setStatus('请先填地址', 'bad'); return; }
+  setStatus('探测中…', 'busy');
+  $('probe-result').innerHTML = '<p class="muted">正在启动浏览器并分析页面结构，最多等十几秒…</p>';
+  try {
+    const data = await api('/api/wizard/probe', { url: url, wait_ms: 1500 });
+    state.sid = data.session_id;
+    state.url = data.url;
+    $('rid').value = guessId(data.url);
+    $('rtitle').value = data.title || guessId(data.url);
+    const shape = data.shape || {};
+    $('probe-result').innerHTML =
+      '<div class="card">' +
+        '<div class="k">页面</div><div class="v">' + esc(data.title) + '</div>' +
+        '<div class="k">形态</div><div class="v"><code>' + esc(shape.kind) +
+          '</code> · ' + esc(shape.advice) + '</div>' +
+      '</div>';
+    renderCandidates(data.item_candidates || []);
+    setStatus(data.browser_visible ? '请在弹出的浏览器窗口里操作' : '探测完成',
+      data.browser_visible ? 'busy' : 'ok');
+    show(2);
+  } catch (e) {
+    setStatus(e.message, 'bad');
+    $('probe-result').innerHTML = '<p class="bad">' + esc(e.message) + '</p>';
+  }
+});
+
+$('pick-item').addEventListener('click', async function () {
+  try {
+    await api('/api/wizard/' + state.sid + '/mode', { mode: 'item' });
+    setStatus('请到浏览器窗口里点击「一条记录」', 'busy');
+    startPoll();
+  } catch (e) { setStatus(e.message, 'bad'); }
+});
+
+$('pick-field').addEventListener('click', async function () {
+  if (!state.itemSelector) { setStatus('请先确认列表项', 'bad'); return; }
+  try {
+    await api('/api/wizard/' + state.sid + '/mode', { mode: 'field' });
+    setStatus('请到浏览器窗口里点击一个字段', 'busy');
+    startPoll();
+  } catch (e) { setStatus(e.message, 'bad'); }
+});
+
+$('verify').addEventListener('click', async function () {
+  if (!state.fields.length) { setStatus('请先添加字段', 'bad'); return; }
+  setStatus('检查覆盖率…', 'busy');
+  try {
+    const data = await api('/api/wizard/' + state.sid + '/verify', {});
+    state.verifyOk = !!data.ok;
+    state.fields = data.fields || state.fields;
+    renderFields();
+    if (data.warnings && data.warnings.length) {
+      $('field-pending').innerHTML = '<div class="card warn-card">' +
+        '<div class="k">提示</div>' +
+        data.warnings.map(function (w) { return '<div class="v">' + esc(w) + '</div>'; }).join('') +
+        '</div>';
+      setStatus(data.ok ? '有提示，但可以继续' : '覆盖率不合格，建议换选择器',
+        data.ok ? 'busy' : 'bad');
+    } else {
+      $('field-pending').innerHTML = '';
+      setStatus('所有字段覆盖率 100%', 'ok');
+    }
+  } catch (e) { setStatus(e.message, 'bad'); }
+});
+
+$('to-preview').addEventListener('click', async function () {
+  if (!state.fields.length) { setStatus('请至少添加一个字段', 'bad'); return; }
+  setStatus('预览中…', 'busy');
+  try {
+    const data = await api('/api/wizard/' + state.sid + '/preview', { limit: 10 });
+    const rows = data.rows || [];
+    if (!rows.length) {
+      $('preview').innerHTML = '<p class="bad">0 条。选择器可能已过期，回上一步重新点选。</p>';
+      setStatus('预览为空', 'bad');
+      return;
+    }
+    const cols = Object.keys(rows[0]);
+    $('preview').innerHTML =
+      '<p class="muted">共 ' + data.total + ' 条，下面是前 ' + rows.length + ' 条</p>' +
+      '<div class="scroll"><table><tr>' +
+      cols.map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '</tr>' +
+      rows.map(function (r) {
+        return '<tr>' + cols.map(function (c) {
+          return '<td>' + esc(r[c]) + '</td>';
+        }).join('') + '</tr>';
+      }).join('') + '</table></div>';
+    setStatus('预览正常', 'ok');
+    show(4);
+  } catch (e) { setStatus(e.message, 'bad'); }
+});
+
+$('save').addEventListener('click', async function () {
+  const rid = $('rid').value.trim();
+  if (!rid) { setStatus('请先填 recipe_id', 'bad'); return; }
+  // 后端也会拦，这里提前说清楚，省得用户填完表单才被拒
+  if (state.verifyOk === false) {
+    setStatus('覆盖率不合格，请先回上一步换选择器', 'bad');
+    return;
+  }
+  setStatus('试运行并保存…（会再跑一遍配方）', 'busy');
+  try {
+    const data = await api('/api/wizard/' + state.sid + '/save', {
+      recipe_id: rid,
+      title: $('rtitle').value.trim(),
+      filename: rid + '.yaml'
+    });
+    $('saved').hidden = false;
+    $('saved').textContent = data.yaml;
+    setStatus('已保存 ' + data.path + '（试运行 ' + data.dry_run.count + ' 条）', 'ok');
+    try { await api('/api/wizard/' + state.sid + '/close', {}); } catch (e) {}
+    state.sid = null;
+  } catch (e) {
+    setStatus(e.message, 'bad');
+  }
+});
+
+$('back1').addEventListener('click', function () { show(1); });
+$('back2').addEventListener('click', function () { show(2); });
+$('back3').addEventListener('click', function () { show(3); });
+
+show(1);
+</script>
+</body>
+</html>
+"""

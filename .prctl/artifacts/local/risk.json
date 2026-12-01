@@ -1,22 +1,7 @@
 {
-  "level": "high",
-  "approvals": 2,
+  "level": "medium",
+  "approvals": 1,
   "matched": [
-    {
-      "file": ".github/pull_request_template.md",
-      "level": "low",
-      "patterns": [
-        "*.md",
-        "**/*.md"
-      ]
-    },
-    {
-      "file": ".github/workflows/ci.yml",
-      "level": "high",
-      "patterns": [
-        ".github/workflows/**"
-      ]
-    },
     {
       "file": ".prctl/artifacts/local/approvals.json",
       "level": "low",
@@ -46,13 +31,6 @@
       ]
     },
     {
-      "file": ".prctl/artifacts/local/review-2.json",
-      "level": "low",
-      "patterns": [
-        ".prctl/artifacts/**"
-      ]
-    },
-    {
       "file": ".prctl/artifacts/local/risk.json",
       "level": "low",
       "patterns": [
@@ -67,21 +45,7 @@
       ]
     },
     {
-      "file": "AGENTS.md",
-      "level": "low",
-      "patterns": [
-        "*.md"
-      ]
-    },
-    {
       "file": "CHANGELOG.md",
-      "level": "low",
-      "patterns": [
-        "*.md"
-      ]
-    },
-    {
-      "file": "CONTRIBUTING.md",
       "level": "low",
       "patterns": [
         "*.md"
@@ -95,59 +59,28 @@
       ]
     },
     {
-      "file": "README_EN.md",
+      "file": "docs/29-可视化报告与本地控制台.md",
       "level": "low",
       "patterns": [
-        "*.md"
+        "docs/**",
+        "*.md",
+        "**/*.md"
       ]
     },
     {
-      "file": "pyproject.toml",
+      "file": "docs/product/",
+      "level": "low",
+      "patterns": [
+        "docs/**"
+      ]
+    },
+    {
+      "file": "src/anti_crawl_kit/pick.py",
       "level": "medium",
       "patterns": []
     },
     {
-      "file": "requirements.txt",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/__init__.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/adaptive_selector.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/browser_pool.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/console.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/data_contract.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/generic.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/http.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/page.py",
+      "file": "src/anti_crawl_kit/pick_overlay.py",
       "level": "medium",
       "patterns": []
     },
@@ -157,54 +90,31 @@
       "patterns": []
     },
     {
-      "file": "src/anti_crawl_kit/report.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/report_diff.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/session.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/smoke.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/tools/bench.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/tools/path_audit.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/tools/recipe_cli.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
       "file": "src/anti_crawl_kit/ui.py",
       "level": "medium",
       "patterns": []
     },
     {
-      "file": "tests/test_data_contract.py",
+      "file": "src/anti_crawl_kit/ui_assets.py",
+      "level": "medium",
+      "patterns": []
+    },
+    {
+      "file": "tests/test_pick.py",
       "level": "low",
       "patterns": [
         "tests/**"
       ]
     },
     {
-      "file": "tests/test_page_navigation.py",
+      "file": "tests/test_recipe_extract.py",
+      "level": "low",
+      "patterns": [
+        "tests/**"
+      ]
+    },
+    {
+      "file": "tests/test_ui_wizard.py",
       "level": "low",
       "patterns": [
         "tests/**"

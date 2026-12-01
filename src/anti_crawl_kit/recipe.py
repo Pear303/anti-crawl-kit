@@ -665,6 +665,59 @@ def _step_count_html(params: dict[str, Any], runtime: RecipeRuntime) -> dict[str
     }
 
 
+@register_step("extract_html", description="按卡片 + 字段从 HTML 抽记录（SSR 用，不开浏览器）")
+def _step_extract_html(params: dict[str, Any], runtime: RecipeRuntime) -> dict[str, Any]:
+    """纯 HTML 抽取，字段契约与 ``browser_extract`` 保持一致。
+
+    向导生成 SSR 配方时走这条路径：数据本来就在 HTML 里，开浏览器纯属浪费。
+    ``type=html`` 在纯 HTML 解析器里没有对应能力，降级为取文本——
+    宁可拿到文本，也不要让一个字段把整条配方卡死。
+    """
+    from .dom_extract import extract_records
+
+    item = str(params["item"])
+    fields = _to_record_fields(dict(params.get("fields") or {}))
+    items = extract_records(str(params.get("html", "")), item, fields)
+    return {"count": len(items), "item": item, "items": items}
+
+
+def _to_record_fields(fields: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """把向导的 ``type`` 契约翻译成 ``dom_extract`` 认的 ``attr`` / ``all``。"""
+    out: dict[str, dict[str, Any]] = {}
+    for name, raw in fields.items():
+        spec = dict(raw or {}) if isinstance(raw, Mapping) else {"selector": str(raw)}
+        kind = str(spec.pop("type", "text") or "text")
+        if kind == "attr":
+            spec.setdefault("attr", "href")
+        if spec.pop("multiple", False) or spec.pop("all", False):
+            spec["all"] = True
+        out[str(name)] = spec
+    return out
+
+
+@register_step("browser_extract", description="在浏览器内按卡片 + 字段抽记录（SPA 用）")
+def _step_browser_extract(params: dict[str, Any], runtime: RecipeRuntime) -> dict[str, Any]:
+    """浏览器内抽取：等 JS 渲染完再取值。
+
+    和 ``extract_html`` 共用同一套 ``fields`` 契约，调用方不用关心页面形态。
+    """
+    if runtime.page is None:
+        raise RuntimeError("browser_extract 需要浏览器 page")
+    from .pick_overlay import EXTRACT_JS
+
+    payload = {
+        "item": str(params["item"]),
+        "fields": dict(params.get("fields") or {}),
+        "limit": int(params.get("limit", 0) or 0),
+    }
+    result = runtime.page.evaluate(EXTRACT_JS, payload) or {}
+    return {
+        "count": int(result.get("count", 0) or 0),
+        "total": int(result.get("total", 0) or 0),
+        "items": list(result.get("items") or []),
+    }
+
+
 @register_step("classify_html", description="页面形态分类")
 def _step_classify_html(params: dict[str, Any], runtime: RecipeRuntime) -> dict[str, Any]:
     from dataclasses import asdict

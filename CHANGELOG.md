@@ -5,6 +5,53 @@
 
 ## [未发布]
 
+### 新增
+
+- **可视化建任务（P1 向导）**：`ack-ui` 新增 `/wizard` 四步向导——填 URL、在真实浏览器里点
+  列表项、点字段、预览并保存。保存前强制试跑，0 条或失败都不落盘。配方形态按页面形态自动选择
+  （SSR 走 HTTP，SPA 走浏览器），并自动追加 `assert_non_empty` 守卫。
+- 引擎新增两个步骤：`extract_html`（零浏览器的卡片抽取）与 `browser_extract`
+  （浏览器内按同一份字段契约抽取），保证向导生成的两类配方语义一致。
+  SSR 页面的选择器若含 `>`、属性选择器或伪类，会自动改走浏览器路径——纯 HTML 解析器
+  不支持这些语法，硬走 HTTP 会静默抽出 0 条。
+- 向导 API：`POST /api/wizard/probe`、`GET /api/wizard/<sid>/state`、
+  `.../mode`、`.../confirm`、`.../verify`、`.../preview`、`.../save`、`.../close`；
+  错误映射为 400（参数/选择器）、403（路径越界或内网地址）、404（会话不存在）、
+  429（已有探测在跑）、503（浏览器不可用）。
+- `PickSession`：点选会话独占一个 worker 线程（patchright 的 page 绑定创建线程），
+  支持空闲超时与最多 4 个并发会话的自动淘汰；`UiService` 另起一个 30 秒清扫线程，
+  关掉标签页后也会回收浏览器。
+- 产品文档：`docs/product/01-positioning.md`、`02-p1-wizard-tech-design.md`、
+  `03-p2-ops-tech-design.md`。
+
+### 安全
+
+- 向导浏览器 profile 默认改到 `<runs 的同级>/.wizard_profile`：Chromium 的 profile 里有
+  cookie 库，原来放在 `--runs` 下会被 `/runs/` 静态服务读走。`/runs/` 同时收紧为
+  只放行 html/json、跳过点开头的路径段，并给所有响应加 `X-Content-Type-Options: nosniff`。
+- 探测默认拒绝 loopback / 私网 / 链路本地地址（含云元数据 `169.254.169.254`），
+  重定向后的最终 URL 会再校验一次；本地页面调试需显式 `--allow-private`。
+- 保存文件名改为白名单校验（单段、无盘符/UNC/目录），在拼路径前就拒绝，避免 Windows
+  对 UNC 的 `resolve()` 触发 SMB 连接。
+- 向导页面两处来自目标页的计数值补上转义（`c.count`、`p.hits_in_item`），
+  堵住「恶意站点伪造 `window.__ACK_PICK` 打同源 XSS」的路径。
+- 写接口只接受 `application/json`（有 body 时），并拒绝跨站 `Origin`；请求体上限 1MB。
+- 同一 profile 的探测串行化：新探测先关旧会话，并发探测返回 429。
+
+### 修复
+
+- `ssr_state` 页面（Next.js/Nuxt 首屏）不再错误地走 `extract_html`：数据在
+  `__NEXT_DATA__` 里，HTML 没有卡片，现在改走浏览器；`type=html` 字段同理。
+- 保存前增加字段覆盖率硬门槛：任一字段 0 命中或覆盖率低于 50% 直接拒绝，
+  不再只看总条数。
+- 字段点选不再强制「首条记录必须命中」：置顶/广告导致首条结构不同时，改用全页命中兜底，
+  覆盖率交给 verify 判定。
+
+### 变更
+
+- `ui.py` 顶部的立场说明改写：早期「刻意不做选择器点选」的判断基于「库给 agent 用」，
+  产品化后点选是不写 YAML 的人唯一入口，故在文档与注释里显式记录这次推翻。
+
 ### 计划
 
 - 无（0.15.1 已清零 mypy；后续新代码不应再引入类型错误）。

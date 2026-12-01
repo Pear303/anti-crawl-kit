@@ -1,111 +1,123 @@
 {
-  "goal": "把 mypy 从 143 个错误清零，并把 CI 的类型检查从「只报告」改为阻塞项；顺带修正类型检查口径（3.10 → 3.11），消除 StrEnum 造成的 76 个假错误。",
-  "ui_change": false,
-  "no_ui_reason": "改动集中在类型标注与少量内部重构（变量改名、返回类型收窄），不涉及任何页面或渲染逻辑。",
+  "goal": "交付 P1 可视化建任务向导：ack-ui 新增 /wizard 四步（探测 → 点选列表项 → 点选字段 → 预览保存），让不写 YAML 的人也能建出能跑的配方；同一轮修掉独立代码评审与安全评审提出的 12 条问题，重点是「保存前必须验证」和「向导不能把 cookie / 内网 / 任意路径暴露出去」。",
+  "ui_change": true,
   "acceptance_criteria": [
     {
-      "criterion": "mypy 0 错误",
+      "criterion": "向导四步能在真实浏览器里走完并保存配方",
       "result": "PASS",
-      "evidence": "python -m mypy src/anti_crawl_kit -> Success: no issues found in 66 source files（改动前 143 errors in 22 files）"
+      "evidence": "UI 冒烟（headless Chrome，真实 ack-ui）：步骤 1 探测完成（形态 ssr）、步骤 2 列表项命中 5 条、步骤 3 两次字段确认、步骤 4 覆盖率 100% → 预览 5 条 → 保存 ui_smoke.yaml（试运行 5 条），控制台 0 error，截图 .prctl/artifacts/local/wizard-step4.png"
     },
     {
-      "criterion": "CI 的类型检查会阻塞合并",
+      "criterion": "保存前必须试跑；0 条、失败或覆盖率不足都不落盘",
       "result": "PASS",
-      "evidence": "ci.yml 的 typecheck job 已去掉 continue-on-error，job 名从 typecheck (non-blocking) 改为 typecheck"
+      "evidence": "wizard_save 先 measure_coverage（0 命中或 <50% 直接 400），再 run_recipe dry-run（status!=done 或 count<=0 拒绝）；tests/test_ui_wizard.py 覆盖 dry-run 0 条、dry-run failed、低覆盖率、同名覆盖四种拒绝路径"
     },
     {
-      "criterion": "类型口径选择有据可查",
+      "criterion": "SSR 走 HTTP，SPA / ssr_state / 不兼容选择器 / html 字段走浏览器",
       "result": "PASS",
-      "evidence": "python_version 从 3.10 改 3.11：StrEnum 只在 3.11+ typeshed 存在，3.10 模式把 HealthStatus 等误判为普通 str（76 个假错误）；运行时 3.10 由 CI 矩阵兜底"
+      "evidence": "test_build_recipe_ssr_uses_http_not_browser（http_get+extract_html）；test_build_recipe_non_ssr_opens_browser（spa_shell/unknown/空）；test_build_recipe_ssr_state_uses_browser；不兼容选择器参数化 4 例；test_build_recipe_html_field_uses_browser"
     },
     {
-      "criterion": "测试全绿且数量不变",
+      "criterion": "真实浏览器端到端：点选 → 保存 → 复跑配方",
       "result": "PASS",
-      "evidence": "python -m pytest -q -> 671 passed, 2 skipped（改动前后一致，没有删测试换绿）"
+      "evidence": "e2e_wizard.py（真实 Chrome 151 headless + 本地 5 条卡片页）：probe shape=ssr、confirm 5 条、verify 100%、save count=5；复跑 fetch ok → extract ok → guard ok，count=5"
     },
     {
-      "criterion": "ruff 全绿（含 prctl）",
+      "criterion": "全部测试与静态检查通过",
       "result": "PASS",
-      "evidence": "python -m ruff check . -> All checks passed!；cd prctl && ruff check . -> All checks passed!"
+      "evidence": "python -m pytest tests -q --cov → 745 passed, 2 skipped；TOTAL 10539 statements / 3022 missed / 71%；ruff check . → All checks passed；mypy src → Success: no issues found in 68 source files"
     },
     {
-      "criterion": "覆盖率不下降",
+      "criterion": "浏览器 profile 的 cookie 不再能被 /runs/ 读走",
       "result": "PASS",
-      "evidence": "TOTAL 9936 2809 72%（改动前 9936 2809 72%），分母增加来自新增的类型收窄辅助行"
+      "evidence": "默认 profile 改为 <runs 的同级>/.wizard_profile；/runs/ 只放行 .html/.json 且拒绝点开头路径段；所有响应加 nosniff；test_wizard_profile_is_outside_runs + test_runs_serve_blocks_hidden_paths + test_runs_serve_only_report_suffixes"
     },
     {
-      "criterion": "vendored prctl 自身测试不受影响",
+      "criterion": "恶意目标页无法通过 window.__ACK_PICK 打同源 XSS",
       "result": "PASS",
-      "evidence": "cd prctl && pytest -q -> 33 passed"
+      "evidence": "renderItemPending 的 c.count 与 renderFieldPending 的 p.hits_in_item 改为 esc(Number(x)||0)；ui_assets.py 其余插值复核为 esc/textContent"
     },
     {
-      "criterion": "没有用 type: ignore 掩盖问题",
+      "criterion": "探测默认拒绝内网与云元数据，重定向后复查",
       "result": "PASS",
-      "evidence": "删掉了 console.py 两处已被 mypy 判定为无用的 type: ignore；其余修复都是真实类型收窄或显式 Any 标注（patchright 无存根），没有新增 ignore"
+      "evidence": "test_probe_rejects_private_address_without_flag：127.0.0.1 与 169.254.169.254 均 PermissionError；wizard_probe 在 open 后用最终 session.url 再校验，不合格不执行 inject/candidates；--allow-private 才放行"
+    },
+    {
+      "criterion": "写接口拒绝跨站表单，文件名不能越界或触发 UNC",
+      "result": "PASS",
+      "evidence": "test_post_requires_json_content_type（415）、test_post_rejects_cross_site_origin（403）；test_save_rejects_unsafe_filename 覆盖 sub/、C:/、//host/share/、.hidden 四类"
+    },
+    {
+      "criterion": "向导生成的配方只允许探测时的域名",
+      "result": "PASS",
+      "evidence": "build_recipe_dict 写入 allow_hosts=[hostname]；test_build_recipe_ssr_uses_http_not_browser 断言 allow_hosts == [\"example.com\"]"
     }
   ],
   "commands": [
     {
-      "command": "python -m mypy src/anti_crawl_kit",
-      "output": "Success: no issues found in 66 source files"
+      "command": "python -m pytest tests -q --cov=anti_crawl_kit --cov-report=term",
+      "output": "745 passed, 2 skipped in 21.97s；TOTAL 10539 3022 71%"
     },
     {
       "command": "python -m ruff check .",
       "output": "All checks passed!"
     },
     {
-      "command": "cd prctl && python -m ruff check . && python -m pytest -q",
-      "output": "All checks passed! / 33 passed"
+      "command": "python -m mypy src",
+      "output": "Success: no issues found in 68 source files"
     },
     {
-      "command": "python -m pytest -q --cov --cov-report=term",
-      "output": "671 passed, 2 skipped；TOTAL 9936 2809 72%"
+      "command": "python C:\\Windows\\Temp\\opencode\\e2e_wizard.py",
+      "output": "probe shape=ssr / confirm item 5 条 / verify ok=True 100% / save e2e_list.yaml dry_run count=5 / 复跑 fetch ok, extract ok, guard ok, count=5 / RESULT: PASS"
+    },
+    {
+      "command": "python C:\\Windows\\Temp\\opencode\\ui_smoke_wizard.py",
+      "output": "步骤 1 探测完成（ssr）/ 步骤 2 列表项命中 5 条 / 步骤 3 字段 name+link / 覆盖率 100% / 步骤 4 预览 5 条 / 保存 ui_smoke.yaml（试运行 5 条）/ 控制台错误 0 / RESULT: PASS"
     }
   ],
   "run_evidence": {
-    "start_command": "python -m mypy src/anti_crawl_kit",
-    "screenshots": [],
+    "start_command": "python -m anti_crawl_kit.ui --port 8780 --recipes <tmp>/recipes --runs <tmp>/runs",
+    "screenshots": [
+      ".prctl/artifacts/local/wizard-step4.png"
+    ],
     "logs": [
-      "改动前：Found 143 errors in 22 files (checked 66 source files)",
-      "改成 3.11 口径后：Found 67 errors in 16 files（证明 76 个是 StrEnum 假错误）",
-      "修复后：Success: no issues found in 66 source files",
-      "pytest 671 passed / 2 skipped，覆盖率 72%"
+      "步骤 1 探测完成: 页面商品列表 形态 ssr · 数据在 HTML，直接解析，不要开浏览器。",
+      "步骤 2 列表项: 列表项命中 5 条",
+      "步骤 3 字段: 已添加字段 name",
+      "覆盖率: 所有字段覆盖率 100%",
+      "步骤 4 预览: 共 5 条，下面是前 5 条",
+      "保存: 已保存 ui_smoke.yaml（试运行 5 条）",
+      "落盘配方: ['ui_smoke.yaml']；控制台错误: 0",
+      "e2e 复跑配方: [('fetch', 'ok'), ('extract', 'ok'), ('guard', 'ok')]，count=5"
     ]
   },
   "impact": {
     "affected_modules": [
-      "session.py（playwright 字段标注 Any）",
-      "report.py（meta/summary 收窄为 Mapping）",
-      "report_diff.py（before/after 拆分命名）",
-      "recipe.py（断言比较放宽 Any）",
-      "generic.py（kwargs 标注、计数转换）",
-      "page.py（wait_until cast、cookies 转 dict）",
-      "adaptive_selector.py（父节点判断、去重循环）",
-      "data_contract.py（Sized）",
-      "console.py（删除无用 ignore）",
-      "tools/bench.py（_median 合并）",
-      "tools/recipe_cli.py（context 标注）",
-      "browser_pool.py / http.py / smoke.py / ui.py（容器类型标注）",
-      "pyproject.toml（mypy python_version）",
-      ".github/workflows/ci.yml（typecheck 阻塞）"
+      "src/anti_crawl_kit/pick.py（新增 PickSession / 选择器校验 / build_recipe_dict·yaml / SSR 路径判定）",
+      "src/anti_crawl_kit/pick_overlay.py（新增注入脚本常量）",
+      "src/anti_crawl_kit/recipe.py（新增 extract_html、browser_extract 两个步骤）",
+      "src/anti_crawl_kit/ui.py（/wizard、8 个 /api/wizard/*、安全边界收紧、会话清扫）",
+      "src/anti_crawl_kit/ui_assets.py（WIZARD_HTML 四步前端）",
+      "tests/test_pick.py、test_recipe_extract.py、test_ui_wizard.py（新增 74 例）",
+      "README.md、CHANGELOG.md、docs/29、docs/product/*（使用说明与方案文档）"
     ],
-    "compatibility": "公共 API 未变。运行时行为不变：改动是类型标注、变量改名与等价的返回类型收窄（bench 的 _median 结果在调用处 int() 回退）。mypy 口径改为 3.11 只影响静态检查，不改变发布产物。",
-    "risk_notes": "report_diff 的变量改名与 None 守卫是本轮唯一有逻辑形状变化的改动，已由 667 个测试覆盖（含 test_report_diff 的 4 个用例）。session 的 Any 会降低该模块的类型保护，但 patchright 是可选依赖，原本就没有可用存根。"
+    "compatibility": "既有 CLI、配方格式、/api/recipes、/api/run、/runs/ 报告路径均未改签名。行为变化只有三处，且都是收紧：/runs/ 不再返回非 html/json 文件；写接口有 body 时必须是 application/json；向导默认拒绝内网地址（新增 --allow-private 显式放开）。既有的 671 个测试全部保留并通过。",
+    "risk_notes": "主风险在浏览器线程模型：PickSession 的 page 绑定创建线程，所有调用经 worker 队列串行；新增的探测串行锁与 30 秒清扫线程都在锁外关闭浏览器，避免持锁 join。覆盖率门槛可能让部分「字段只在少数卡片出现」的页面无法保存，这是有意为之——保存一个大量空字段的配方，比拒绝更糟。"
   },
   "security": {
-    "secrets": "无新增凭据。",
-    "input_validation": "无变化；本轮不触碰 CLI 输入路径。",
-    "authz": "不涉及。",
-    "dependencies": "无新增依赖；mypy 本来就是 dev extras。"
+    "secrets": "向导 profile 默认移出 --runs，落在 <runs 的同级>/.wizard_profile；/runs/ 只放行 html/json 并跳点开头路径，响应加 nosniff。错误信息与日志仍走 redact_mapping，未新增凭据输出。",
+    "input_validation": "probe 只允许 http/https，默认拒绝 loopback/私网/链路本地/保留/组播地址，重定向后复查最终 URL；filename 走单段白名单，拒绝目录、盘符、UNC 与点开头；写接口有 body 时强制 application/json，Origin 必须同源；请求体上限 1MB。",
+    "authz": "仍是本机单用户工具，没有账号体系；默认只监听 127.0.0.1，非回环监听时启动日志给出警告。跨站请求由 Content-Type + Origin 挡住，不引入 token。",
+    "dependencies": "无新增运行时依赖。向导沿用 patchright（可选 extra browser）与 PyYAML（可选 extra config），缺失时仍是 503 / 明确安装提示。"
   },
   "rollback": {
     "flag": "无运行时开关（库项目）：通过版本回退",
     "steps": [
-      "pip install anti-crawl-kit==0.15.0",
-      "git revert 438d1c1",
-      "删除远端 tag：git push --delete origin v0.15.1"
+      "删除远端 tag：git push --delete origin v0.16.0",
+      "git revert <本次合并提交>",
+      "pip install anti-crawl-kit==0.15.1，或把依赖固定到 0.15.1"
     ],
-    "verification": "revert 后 python -m mypy src/anti_crawl_kit 应回到 143 errors，pytest 仍是 671 passed",
+    "verification": "回退后 python -m pytest -q 应回到 671 passed / 2 skipped；GET /wizard 返回 404（该路由随本版本引入）；python -m mypy src 回到 66 source files 0 errors",
     "data_reversible": true
   }
 }
