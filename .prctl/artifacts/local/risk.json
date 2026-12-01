@@ -3,48 +3,6 @@
   "approvals": 1,
   "matched": [
     {
-      "file": ".prctl/artifacts/local/approvals.json",
-      "level": "low",
-      "patterns": [
-        ".prctl/artifacts/**"
-      ]
-    },
-    {
-      "file": ".prctl/artifacts/local/evidence.json",
-      "level": "low",
-      "patterns": [
-        ".prctl/artifacts/**"
-      ]
-    },
-    {
-      "file": ".prctl/artifacts/local/release.json",
-      "level": "low",
-      "patterns": [
-        ".prctl/artifacts/**"
-      ]
-    },
-    {
-      "file": ".prctl/artifacts/local/review-1.json",
-      "level": "low",
-      "patterns": [
-        ".prctl/artifacts/**"
-      ]
-    },
-    {
-      "file": ".prctl/artifacts/local/risk.json",
-      "level": "low",
-      "patterns": [
-        ".prctl/artifacts/**"
-      ]
-    },
-    {
-      "file": ".prctl/artifacts/local/security.json",
-      "level": "low",
-      "patterns": [
-        ".prctl/artifacts/**"
-      ]
-    },
-    {
       "file": "CHANGELOG.md",
       "level": "low",
       "patterns": [
@@ -59,7 +17,14 @@
       ]
     },
     {
-      "file": "docs/29-可视化报告与本地控制台.md",
+      "file": "README_EN.md",
+      "level": "low",
+      "patterns": [
+        "*.md"
+      ]
+    },
+    {
+      "file": "docs/product/01-positioning.md",
       "level": "low",
       "patterns": [
         "docs/**",
@@ -68,57 +33,9 @@
       ]
     },
     {
-      "file": "docs/product/",
-      "level": "low",
-      "patterns": [
-        "docs/**"
-      ]
-    },
-    {
-      "file": "src/anti_crawl_kit/pick.py",
+      "file": "src/anti_crawl_kit/__init__.py",
       "level": "medium",
       "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/pick_overlay.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/recipe.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/ui.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "src/anti_crawl_kit/ui_assets.py",
-      "level": "medium",
-      "patterns": []
-    },
-    {
-      "file": "tests/test_pick.py",
-      "level": "low",
-      "patterns": [
-        "tests/**"
-      ]
-    },
-    {
-      "file": "tests/test_recipe_extract.py",
-      "level": "low",
-      "patterns": [
-        "tests/**"
-      ]
-    },
-    {
-      "file": "tests/test_ui_wizard.py",
-      "level": "low",
-      "patterns": [
-        "tests/**"
-      ]
     }
   ]
 }
